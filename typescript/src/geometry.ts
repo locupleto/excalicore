@@ -775,6 +775,47 @@ function trimToBoxes(
   return t0 < t1 ? [t0, t1] : [0, 1]
 }
 
+/** px an authored arrow end may sit from its box and still count as drawn
+ *  to it. An illustrator aims at the box it declared; a text's measured box
+ *  is smaller than its declared one, hence the slack. */
+const AUTHORED_REACH = 40
+
+function distanceToBox(x: number, y: number, b: InternalBox): number {
+  const dx = Math.max(b.x - x, 0, x - (b.x + b.w))
+  const dy = Math.max(b.y - y, 0, y - (b.y + b.h))
+  return Math.hypot(dx, dy)
+}
+
+/** The straight line an arrow skeleton was authored with, when it has one
+ *  and each end already sits on (or within `AUTHORED_REACH` of) the box it
+ *  is bound to: the author drew this arrow on purpose, between these two
+ *  boxes, along this line. Null for a stub, a bent route, or a line that
+ *  starts or ends somewhere else. */
+function authoredLine(
+  e: Record<string, unknown>, a: InternalBox, b: InternalBox,
+): { ax: number; ay: number; bx: number; by: number } | null {
+  if (!isNum(e.x) || !isNum(e.y)) return null
+  let ex: number
+  let ey: number
+  const pts = e.points
+  if (Array.isArray(pts)) {
+    if (pts.length !== 2) return null
+    const [p0, p1] = pts as unknown[]
+    if (!Array.isArray(p0) || !Array.isArray(p1) || !isNum(p1[0]) || !isNum(p1[1])) return null
+    if (p0[0] !== 0 || p0[1] !== 0) return null
+    ex = e.x + p1[0]
+    ey = e.y + p1[1]
+  } else {
+    if (!isNum(e.width) || !isNum(e.height)) return null
+    ex = e.x + e.width
+    ey = e.y + e.height
+  }
+  if (Math.hypot(ex - e.x, ey - e.y) < 1) return null
+  if (distanceToBox(e.x, e.y, a) > AUTHORED_REACH) return null
+  if (distanceToBox(ex, ey, b) > AUTHORED_REACH) return null
+  return { ax: e.x, ay: e.y, bx: ex, by: ey }
+}
+
 /** Whether box `inner` lies wholly within box `outer`. */
 function within(inner: InternalBox, outer: InternalBox): boolean {
   return (
@@ -790,7 +831,10 @@ function within(inner: InternalBox, outer: InternalBox): boolean {
  *  that would cross a third box is pushed clear of it (a box nested in an
  *  endpoint, or around one, is not in the way); two arrows whose label
  *  anchors would land too close are pushed apart. Each end stops where the
- *  segment itself crosses its box's edge, also after a push. Anything that
+ *  segment itself crosses its box's edge, also after a push. An arrow that
+ *  arrives with a straight line of its own whose ends already sit on its two
+ *  boxes keeps that line, trimmed to the edges, and is not fanned or pushed:
+ *  the author placed it. Anything that
  *  cannot be routed — a binding to a non-bindable type, a missing endpoint,
  *  coincident shapes — passes through untouched (a poisonous binding to a
  *  line/arrow/freedraw is stripped first, since a binding to one of those
@@ -820,6 +864,24 @@ export function normalizeBoundArrows(
     }
   }
 
+  // An arrow the author already drew from one of its boxes to the other
+  // keeps its line: its place among its neighbours (a caption written above
+  // it, three parallel arrows spaced down a box) was chosen with the whole
+  // sketch in view, and a centre-to-centre re-route throws that away. Only
+  // its ends are trimmed to the boxes' edges. It takes no part in fanning,
+  // obstacle avoidance or label separation.
+  const authored = new Map<number, { ax: number; ay: number; bx: number; by: number }>()
+  skeletons.forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object') return
+    const e = raw as Record<string, unknown>
+    if (e.type !== 'arrow') return
+    const a = geo.get(boundId(e.start) ?? '')
+    const b = geo.get(boundId(e.end) ?? '')
+    if (!a || !b) return
+    const line = authoredLine(e, a, b)
+    if (line) authored.set(i, line)
+  })
+
   // Arrows sharing the same UNORDERED endpoint pair would all ride the same
   // centre-to-centre line — stacked dead on top of each other, labels
   // garbled. Fan each such group onto parallel offset lines.
@@ -827,7 +889,7 @@ export function normalizeBoundArrows(
   skeletons.forEach((raw, i) => {
     if (!raw || typeof raw !== 'object') return
     const e = raw as Record<string, unknown>
-    if (e.type !== 'arrow') return
+    if (e.type !== 'arrow' || authored.has(i)) return
     const s = boundId(e.start)
     const t = boundId(e.end)
     if (!s || !t || !geo.has(s) || !geo.has(t)) return
@@ -866,7 +928,7 @@ export function normalizeBoundArrows(
   skeletons.forEach((raw, idx) => {
     if (!raw || typeof raw !== 'object') return
     let e = raw as Record<string, unknown>
-    if (e.type !== 'arrow') return
+    if (e.type !== 'arrow' || authored.has(idx)) return
     const sId = boundId(e.start)
     const tId = boundId(e.end)
     if ((sId && unbindable.has(sId)) || (tId && unbindable.has(tId))) {
@@ -969,6 +1031,39 @@ export function normalizeBoundArrows(
   // Phase 3 — emit, trimming each routed segment to just outside its two
   // shapes' bounding boxes.
   return skeletons.map((raw, idx) => {
+    const line = authored.get(idx)
+    if (line) {
+      const e = raw as Record<string, unknown>
+      const a = geo.get(boundId(e.start) ?? '')!
+      const b = geo.get(boundId(e.end) ?? '')!
+      const dx = line.bx - line.ax
+      const dy = line.by - line.ay
+      const len = Math.hypot(dx, dy)
+      // Trim an end drawn inside its box back to the edge, and draw one
+      // that stops just short out to it. An end whose box the line only
+      // meets far away stays where the author put it.
+      const inA = lineSpan(line.ax, line.ay, dx, dy, a)
+      const inB = lineSpan(line.ax, line.ay, dx, dy, b)
+      const reach = AUTHORED_REACH / len
+      let t0 = inA && inA[1] >= -reach ? inA[1] + gap / len : 0
+      let t1 = inB && inB[0] <= 1 + reach ? inB[0] - gap / len : 1
+      if (!(t0 < t1)) {
+        t0 = 0
+        t1 = 1
+      }
+      const sx = line.ax + dx * t0
+      const sy = line.ay + dy * t0
+      const ex = line.ax + dx * t1
+      const ey = line.ay + dy * t1
+      return {
+        ...e,
+        x: sx,
+        y: sy,
+        width: Math.abs(ex - sx),
+        height: Math.abs(ey - sy),
+        points: [[0, 0], [ex - sx, ey - sy]],
+      }
+    }
     const r = routed.get(idx)
     if (!r) return passthrough.get(idx) ?? raw
     const { e, ax, ay, bx, by } = r

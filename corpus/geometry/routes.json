@@ -1,5 +1,5 @@
 {
-  "doc": "Cases were executed by calling normalizeBoundArrows() directly from the-armory's frontend/src/pages/sketchGeometry.ts (byte-identical to the-academy's frontend/src/pages/boardGeometry.ts) with GAP=6, SPREAD=48, CLEAR=20, MIN_SEP=48, DEFAULT_DIMENSION=100 (the module's own defaults, unless a case says otherwise). TypeScript only \u2014 no Python twin exists for this pipeline; see corpus/README.md. 'board' is the twins' own second parameter (elements already on the canvas); 'skeletons' is the incoming patch. A case with an empty 'board' and both endpoint shapes inside 'skeletons' covers geometry looked up from the patch itself. Since v0.13.2 the expectations are excalicore's own: a box nested in an endpoint (or around one) is no obstacle, and a segment that was shifted sideways is trimmed where it crosses its two boxes' edges, which moved the second arrow of the label-anchor case and added two cases.",
+  "doc": "Cases were executed by calling normalizeBoundArrows() directly from the-armory's frontend/src/pages/sketchGeometry.ts (byte-identical to the-academy's frontend/src/pages/boardGeometry.ts) with GAP=6, SPREAD=48, CLEAR=20, MIN_SEP=48, DEFAULT_DIMENSION=100 (the module's own defaults, unless a case says otherwise). TypeScript only — no Python twin exists for this pipeline; see corpus/README.md. 'board' is the twins' own second parameter (elements already on the canvas); 'skeletons' is the incoming patch. A case with an empty 'board' and both endpoint shapes inside 'skeletons' covers geometry looked up from the patch itself. Since v0.13.2 the expectations are excalicore's own: a box nested in an endpoint (or around one) is no obstacle, and a segment that was shifted sideways is trimmed where it crosses its two boxes' edges, which moved the second arrow of the label-anchor case and added two cases. Since v0.13.3 an arrow authored with a straight line between its two boxes keeps that line (three cases). Since v0.13.3 an arrow authored with a straight line between its two boxes keeps that line (three cases).",
   "cases": [
     {
       "fn": "normalizeBoundArrows",
@@ -592,6 +592,282 @@
             [
               232.40892954550168,
               -153.38989350003112
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fn": "normalizeBoundArrows",
+      "name": "an arrow authored from edge to edge keeps its own line: three parallel arrows stay where they were drawn, not fanned about the centre line",
+      "board": [
+        {
+          "id": "left",
+          "type": "rectangle",
+          "x": 0,
+          "y": 0,
+          "width": 300,
+          "height": 340
+        },
+        {
+          "id": "right",
+          "type": "rectangle",
+          "x": 1000,
+          "y": 0,
+          "width": 400,
+          "height": 340
+        }
+      ],
+      "skeletons": [
+        {
+          "id": "ar0",
+          "type": "arrow",
+          "x": 300,
+          "y": 50,
+          "width": 700,
+          "height": 0,
+          "start": {
+            "id": "left"
+          },
+          "end": {
+            "id": "right"
+          }
+        },
+        {
+          "id": "ar1",
+          "type": "arrow",
+          "x": 300,
+          "y": 170,
+          "width": 700,
+          "height": 0,
+          "start": {
+            "id": "left"
+          },
+          "end": {
+            "id": "right"
+          }
+        },
+        {
+          "id": "ar2",
+          "type": "arrow",
+          "x": 300,
+          "y": 290,
+          "width": 700,
+          "height": 0,
+          "start": {
+            "id": "left"
+          },
+          "end": {
+            "id": "right"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "ar0",
+          "type": "arrow",
+          "x": 306,
+          "y": 50,
+          "width": 688,
+          "height": 0,
+          "start": {
+            "id": "left"
+          },
+          "end": {
+            "id": "right"
+          },
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              688,
+              0
+            ]
+          ]
+        },
+        {
+          "id": "ar1",
+          "type": "arrow",
+          "x": 306,
+          "y": 170,
+          "width": 688,
+          "height": 0,
+          "start": {
+            "id": "left"
+          },
+          "end": {
+            "id": "right"
+          },
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              688,
+              0
+            ]
+          ]
+        },
+        {
+          "id": "ar2",
+          "type": "arrow",
+          "x": 306,
+          "y": 290,
+          "width": 688,
+          "height": 0,
+          "start": {
+            "id": "left"
+          },
+          "end": {
+            "id": "right"
+          },
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              688,
+              0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fn": "normalizeBoundArrows",
+      "name": "an authored arrow is not pushed off a box in its way, an end drawn just short of its box is drawn out to the edge, and an end whose box the line meets only far off stays put",
+      "board": [
+        {
+          "id": "a",
+          "type": "rectangle",
+          "x": 0,
+          "y": 300,
+          "width": 300,
+          "height": 300
+        },
+        {
+          "id": "b",
+          "type": "rectangle",
+          "x": 1000,
+          "y": 0,
+          "width": 400,
+          "height": 150
+        },
+        {
+          "id": "note",
+          "type": "rectangle",
+          "x": 500,
+          "y": 150,
+          "width": 200,
+          "height": 60
+        }
+      ],
+      "skeletons": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "x": 240,
+          "y": 280,
+          "width": 740,
+          "height": -180,
+          "start": {
+            "id": "a"
+          },
+          "end": {
+            "id": "b"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "x": 240,
+          "y": 280,
+          "width": 754.1699943810282,
+          "height": 183.44675538997984,
+          "start": {
+            "id": "a"
+          },
+          "end": {
+            "id": "b"
+          },
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              754.1699943810282,
+              -183.44675538997984
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fn": "normalizeBoundArrows",
+      "name": "an arrow whose own line starts far from its box is not an authored route and is re-routed centre to centre",
+      "board": [
+        {
+          "id": "a",
+          "type": "rectangle",
+          "x": 0,
+          "y": 0,
+          "width": 100,
+          "height": 100
+        },
+        {
+          "id": "b",
+          "type": "rectangle",
+          "x": 400,
+          "y": 0,
+          "width": 100,
+          "height": 100
+        }
+      ],
+      "skeletons": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "x": 200,
+          "y": 300,
+          "width": 200,
+          "height": 0,
+          "start": {
+            "id": "a"
+          },
+          "end": {
+            "id": "b"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "x": 106,
+          "y": 50,
+          "width": 288,
+          "height": 0,
+          "start": {
+            "id": "a"
+          },
+          "end": {
+            "id": "b"
+          },
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              288,
+              0
             ]
           ]
         }
