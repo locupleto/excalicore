@@ -1,0 +1,5 @@
+Usually not. A setting the vendor designed in was foreseen, so you stay the deployer.
+
+```excalidraw
+{"elements":[{"id":"q-in","type":"rectangle","x":415,"y":600,"width":460,"height":110,"label":{"text":"settings inside the manual\n→ still DEPLOYER","fontSize":20}},{"id":"q-test","type":"text","x":415,"y":735,"width":620,"height":25,"text":"Test: did the vendor foresee this change?","fontSize":20}}]}
+```

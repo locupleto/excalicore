@@ -1,5 +1,5 @@
 {
-  "doc": "saneGeometry(), validPatch() and extractPatch() executed from python/excalicore/scene.py. extractPatch cases give the model's `message` inline, or a corpus `reply` by name, and expect {prose, patch} with patch null when nothing valid parses. Options: `opaque` (list), `maxCoord`.",
+  "doc": "saneGeometry(), validPatch() and extractPatch() executed from python/excalicore/scene.py. extractPatch cases give the model's `message` inline, or a corpus `reply` by name, and expect {prose, patch} with patch null when nothing valid parses. Options: `opaque` (list), `maxCoord`. Since v0.13.4 a reply where nothing parses as written gets one repair: a block opening on an \"elements\"/\"delete\" object has stray closing brackets dropped and missing ones added at the end, then is validated again.",
   "cases": [
     {
       "fn": "saneGeometry",
@@ -1746,6 +1746,130 @@
       "expect": {
         "prose": "x {\"elements\": [{\"id\": \"r\", \"type\": \"rectangle\", \"x\": 5000, \"y\": 0}]}",
         "patch": null
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "the corpus reply miscounted-brackets",
+      "reply": "miscounted-brackets",
+      "expect": {
+        "prose": "Usually not. A setting the vendor designed in was foreseen, so you stay the deployer.",
+        "patch": {
+          "elements": [
+            {
+              "id": "q-in",
+              "type": "rectangle",
+              "x": 415,
+              "y": 600,
+              "width": 460,
+              "height": 110,
+              "label": {
+                "text": "settings inside the manual\n→ still DEPLOYER",
+                "fontSize": 20
+              }
+            },
+            {
+              "id": "q-test",
+              "type": "text",
+              "x": 415,
+              "y": 735,
+              "width": 620,
+              "height": 25,
+              "text": "Test: did the vendor foresee this change?",
+              "fontSize": 20
+            }
+          ],
+          "delete": []
+        }
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "a stray closer after the last element is dropped",
+      "message": "Here.\n```excalidraw\n{\"elements\": [{\"id\": \"a\", \"type\": \"rectangle\", \"x\": 1, \"y\": 2}}]}\n```\nBye.",
+      "expect": {
+        "prose": "Here.\nBye.",
+        "patch": {
+          "elements": [
+            {
+              "id": "a",
+              "type": "rectangle",
+              "x": 1,
+              "y": 2
+            }
+          ],
+          "delete": []
+        }
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "a patch cut off before its closers is closed",
+      "message": "Here.\n```excalidraw\n{\"elements\": [{\"id\": \"a\", \"type\": \"rectangle\", \"x\": 1, \"y\": 2}\n```",
+      "expect": {
+        "prose": "Here.",
+        "patch": {
+          "elements": [
+            {
+              "id": "a",
+              "type": "rectangle",
+              "x": 1,
+              "y": 2
+            }
+          ],
+          "delete": []
+        }
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "a patch cut off at the end of the message is closed",
+      "message": "Here. {\"delete\": [\"n7\"",
+      "expect": {
+        "prose": "Here.",
+        "patch": {
+          "elements": [],
+          "delete": [
+            "n7"
+          ]
+        }
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "a mended patch must still validate",
+      "message": "Here.\n```excalidraw\n{\"elements\": [{\"id\": \"a\", \"type\": \"rectangle\", \"x\": 4000000, \"y\": 2}}]}\n```",
+      "expect": {
+        "prose": "Here.\n```excalidraw\n{\"elements\": [{\"id\": \"a\", \"type\": \"rectangle\", \"x\": 4000000, \"y\": 2}}]}\n```",
+        "patch": null
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "mending does not reach into strings",
+      "message": "{\"elements\": [{\"type\": \"text\", \"text\": \"a\nb\"}}]}",
+      "expect": {
+        "prose": "{\"elements\": [{\"type\": \"text\", \"text\": \"a\nb\"}}]}",
+        "patch": null
+      }
+    },
+    {
+      "fn": "extractPatch",
+      "name": "a brace in a string survives mending",
+      "message": "{\"elements\": [{\"type\": \"text\", \"text\": \"a } b\", \"x\": 1, \"y\": 1}}]} done",
+      "expect": {
+        "prose": "done",
+        "patch": {
+          "elements": [
+            {
+              "type": "text",
+              "text": "a } b",
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "delete": []
+        }
       }
     }
   ]

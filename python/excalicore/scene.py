@@ -357,17 +357,100 @@ def valid_patch(obj: Any, *,
     return {"elements": els, "delete": delete}
 
 
+_PATCH_KEY = re.compile(r'\{\s*"(?:elements|delete)"')
+
+
+def _rebalance(text: str, start: int) -> tuple[str, int] | None:
+    """Mend the brackets of the object opening at ``start``; (text, end) or None.
+
+    Models miscount closing brackets more than they get anything else wrong: a
+    stray ``}`` after an element, or a reply cut off before the last ``]}``.
+    A closer that does not match the innermost open bracket is dropped, and
+    whatever is still open when the block ends (a code fence or the end of the
+    message) is closed. Nothing else is touched — strings, commas and escapes
+    stay as written, and an unterminated string gives up.
+    """
+    out: list[str] = []
+    stack: list[str] = []
+    in_str = esc = False
+    i, n = start, len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\n":
+                return None
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+            out.append(ch)
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+            out.append(ch)
+        elif ch in "}]":
+            if stack and stack[-1] == ch:
+                stack.pop()
+                out.append(ch)
+                if not stack:
+                    return "".join(out), i + 1
+            # else: a stray closer, dropped
+        elif ch == "`":
+            break  # the fence closed on an unfinished object
+        else:
+            out.append(ch)
+        i += 1
+    if in_str or not stack:
+        return None
+    return "".join(out) + "".join(reversed(stack)), i
+
+
+def _repaired_patch(message: str, parsed: list[tuple[int, int]],
+                    **kwargs: Any) -> tuple[int, int, dict[str, Any]] | None:
+    """The last patch that validates once its brackets are mended, as (start, end, patch).
+
+    Only text that did not parse as written is a candidate: an object inside
+    ``parsed`` (the spans that decoded cleanly) keeps the meaning it has.
+    """
+    best: tuple[int, int, dict[str, Any]] | None = None
+    for m in _PATCH_KEY.finditer(message):
+        if any(a <= m.start() < b for a, b in parsed):
+            continue
+        mended = _rebalance(message, m.start())
+        if mended is None:
+            continue
+        text, end = mended
+        try:
+            obj, used = _decoder.raw_decode(text, 0)
+        except json.JSONDecodeError:
+            continue
+        if used != len(text):
+            continue
+        got = valid_patch(obj, **kwargs)
+        if got is not None:
+            best = (m.start(), end, got)
+    return best
+
+
 def extract_patch(message: str, **kwargs: Any) -> tuple[str, dict[str, Any] | None]:
     """Split a model reply into ``(prose, patch)``.
 
     The patch is the LAST balanced JSON object in the message that validates;
     it and any surrounding ``excalidraw`` label or code fence (labelled or bare)
-    are stripped from the prose. If nothing parses, the whole message is prose and the patch is
-    None — invalid drawing is dropped, never forced onto the canvas.
+    are stripped from the prose. When nothing parses as written, one repair is tried:
+    a block that opens with ``{"elements"`` or ``{"delete"`` gets its brackets mended
+    (stray closers dropped, missing ones added at the end) and is validated again.
+    If that fails too, the whole message is prose and the patch is None — invalid
+    drawing is dropped, never forced onto the canvas.
 
     Keyword arguments are passed through to :func:`valid_patch`.
     """
     best: tuple[int, int, dict[str, Any]] | None = None
+    parsed: list[tuple[int, int]] = []
     i, n = 0, len(message)
     while i < n:
         if message[i] == "{":
@@ -376,12 +459,15 @@ def extract_patch(message: str, **kwargs: Any) -> tuple[str, dict[str, Any] | No
             except json.JSONDecodeError:
                 i += 1
                 continue
+            parsed.append((i, end))
             got = valid_patch(obj, **kwargs)
             if got is not None:
                 best = (i, end, got)  # keep the last valid patch
             i = end
         else:
             i += 1
+    if best is None:
+        best = _repaired_patch(message, parsed, **kwargs)
     if best is None:
         return message.strip(), None
     start, end, patch = best

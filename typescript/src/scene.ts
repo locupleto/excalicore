@@ -584,8 +584,83 @@ function stripRight(s: string): string {
  *  null — invalid drawing is dropped, never forced onto the canvas.
  *
  *  `options` are passed through to `validPatch`. */
+const PATCH_KEY = new RegExp(`\\{[${WS}]*"(?:elements|delete)"`, 'gu')
+
+/** Mend the brackets of the object opening at `start`: [text, end] or null.
+ *  A closer that does not match the innermost open bracket is dropped, and
+ *  whatever is still open when the block ends (a code fence or the end of the
+ *  message) is closed. Strings, commas and escapes stay as written, and an
+ *  unterminated string gives up. Mirrors `_rebalance` in scene.py. */
+function rebalance(text: string, start: number): [string, number] | null {
+  const out: string[] = []
+  const stack: string[] = []
+  let inStr = false
+  let esc = false
+  let i = start
+  const n = text.length
+  while (i < n) {
+    const ch = text[i]
+    if (inStr) {
+      if (ch === '\n') return null
+      out.push(ch)
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+    } else if (ch === '"') {
+      inStr = true
+      out.push(ch)
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch === '{' ? '}' : ']')
+      out.push(ch)
+    } else if (ch === '}' || ch === ']') {
+      if (stack.length && stack[stack.length - 1] === ch) {
+        stack.pop()
+        out.push(ch)
+        if (!stack.length) return [out.join(''), i + 1]
+      }
+      // else: a stray closer, dropped
+    } else if (ch === '`') {
+      break  // the fence closed on an unfinished object
+    } else {
+      out.push(ch)
+    }
+    i += 1
+  }
+  if (inStr || !stack.length) return null
+  return [out.join('') + stack.reverse().join(''), i]
+}
+
+/** The last patch that validates once its brackets are mended. Only text that
+ *  did not parse as written is a candidate: an object inside `parsed` keeps
+ *  the meaning it has. Mirrors `_repaired_patch` in scene.py. */
+function repairedPatch(
+  message: string, parsed: [number, number][], options: PatchOptions,
+): { start: number, end: number, patch: Patch } | null {
+  let best: { start: number, end: number, patch: Patch } | null = null
+  for (const m of message.matchAll(PATCH_KEY)) {
+    const at = m.index ?? 0
+    if (parsed.some(([a, b]) => a <= at && at < b)) continue
+    const mended = rebalance(message, at)
+    if (mended === null) continue
+    const [text, end] = mended
+    let obj: unknown
+    let used: number
+    try {
+      [obj, used] = decodeValue(text, 0)
+    } catch (err) {
+      if (!(err instanceof NotJson)) throw err
+      continue
+    }
+    if (used !== text.length) continue
+    const got = validPatch(obj, options)
+    if (got !== null) best = { start: at, end, patch: got }
+  }
+  return best
+}
+
 export function extractPatch(message: string, options: PatchOptions = {}): [string, Patch | null] {
   let best: { start: number, end: number, patch: Patch } | null = null
+  const parsed: [number, number][] = []
   let i = 0
   const n = message.length
   while (i < n) {
@@ -599,6 +674,7 @@ export function extractPatch(message: string, options: PatchOptions = {}): [stri
         i += 1
         continue
       }
+      parsed.push([i, end])
       const got = validPatch(obj, options)
       if (got !== null) best = { start: i, end, patch: got }  // keep the last valid patch
       i = end
@@ -606,6 +682,7 @@ export function extractPatch(message: string, options: PatchOptions = {}): [stri
       i += 1
     }
   }
+  if (best === null) best = repairedPatch(message, parsed, options)
   if (best === null) return [stripRight(stripLeft(message)), null]
   const head = message.slice(0, best.start).replace(LABEL_TAIL, '')
   const tail = message.slice(best.end).replace(FENCE_HEAD, '')
