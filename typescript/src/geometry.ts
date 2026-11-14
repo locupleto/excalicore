@@ -735,12 +735,62 @@ function internalExitT(b: InternalBox, dx: number, dy: number): number {
   return Math.min(tx, ty)
 }
 
+/** The stretch `[enter, leave]` of the line `(x, y) + t·(dx, dy)` that lies
+ *  inside box `b`, as parameters `t`; null when the line misses the box. */
+function lineSpan(x: number, y: number, dx: number, dy: number, b: InternalBox): [number, number] | null {
+  let enter = -Infinity
+  let leave = Infinity
+  const slabs: [number, number, number, number][] = [[x, dx, b.x, b.x + b.w], [y, dy, b.y, b.y + b.h]]
+  for (const [p, d, lo, hi] of slabs) {
+    if (d === 0) {
+      if (p < lo || p > hi) return null
+      continue
+    }
+    const t1 = (lo - p) / d
+    const t2 = (hi - p) / d
+    enter = Math.max(enter, Math.min(t1, t2))
+    leave = Math.min(leave, Math.max(t1, t2))
+  }
+  return enter <= leave ? [enter, leave] : null
+}
+
+/** Where a routed segment leaves its start box and reaches its end box, as
+ *  fractions of the segment, `gap` px clear of each. A segment obstacle
+ *  avoidance has shifted no longer runs centre to centre, so each end is
+ *  where the segment itself crosses the box's edge — measured from the
+ *  centre it would float short of the box or cut into it. */
+function trimToBoxes(
+  r: { a: InternalBox; b: InternalBox; ax: number; ay: number; bx: number; by: number },
+  gap: number,
+): [number, number] {
+  const dx = r.bx - r.ax
+  const dy = r.by - r.ay
+  const len = Math.hypot(dx, dy)
+  const inA = lineSpan(r.ax, r.ay, dx, dy, r.a)
+  const inB = lineSpan(r.ax, r.ay, dx, dy, r.b)
+  const t0 = (inA ? inA[1] : internalExitT(r.a, dx, dy)) + gap / len
+  const t1 = (inB ? inB[0] : 1 - internalExitT(r.b, dx, dy)) - gap / len
+  // Overlapping/nested shapes: fall back to the raw centre line; the
+  // binding focus is still 0 and Excalidraw re-routes on any move.
+  return t0 < t1 ? [t0, t1] : [0, 1]
+}
+
+/** Whether box `inner` lies wholly within box `outer`. */
+function within(inner: InternalBox, outer: InternalBox): boolean {
+  return (
+    inner.x >= outer.x && inner.y >= outer.y &&
+    inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h
+  )
+}
+
 /** Rewrite every arrow skeleton bound at BOTH ends to shapes with known
  *  geometry — looked up in `skeletons` itself, then `board` (skeletons win)
  *  — so its points run edge-to-edge along the centre-to-centre line. Arrows
  *  sharing an endpoint pair are fanned onto parallel offset lines; a segment
- *  that would cross a third box is pushed clear of it; two arrows whose
- *  label anchors would land too close are pushed apart. Anything that
+ *  that would cross a third box is pushed clear of it (a box nested in an
+ *  endpoint, or around one, is not in the way); two arrows whose label
+ *  anchors would land too close are pushed apart. Each end stops where the
+ *  segment itself crosses its box's edge, also after a push. Anything that
  *  cannot be routed — a binding to a non-bindable type, a missing endpoint,
  *  coincident shapes — passes through untouched (a poisonous binding to a
  *  line/arrow/freedraw is stripped first, since a binding to one of those
@@ -855,6 +905,10 @@ export function normalizeBoundArrows(
       let needMinus = 0
       for (const [gid, g] of geo) {
         if (gid === sIdNow || gid === tIdNow) continue
+        // A box inside an endpoint (a shelf in the bookcase the arrow goes
+        // to) or around one (the frame both stand in) is not in the way:
+        // no sideways shift can clear it, and the arrow never needs to.
+        if (within(g, a) || within(g, b) || within(a, g) || within(b, g)) continue
         if (!segmentMeetsBox(ax, ay, bx, by, g)) continue
         const d = (g.x + g.w / 2 - ax) * px + (g.y + g.h / 2 - ay) * py
         const req = (g.w / 2) * Math.abs(px) + (g.h / 2) * Math.abs(py) + clear
@@ -879,17 +933,9 @@ export function normalizeBoundArrows(
   // midpoint, so two crossing arrows type their labels over each other even
   // though the lines themselves read fine.
   const anchorOf = (r: Routed): [number, number] => {
-    const dx = r.bx - r.ax
-    const dy = r.by - r.ay
-    const len = Math.hypot(dx, dy)
-    let t0 = internalExitT(r.a, dx, dy) + gap / len
-    let t1 = 1 - internalExitT(r.b, dx, dy) - gap / len
-    if (!(t0 < t1)) {
-      t0 = 0
-      t1 = 1
-    }
+    const [t0, t1] = trimToBoxes(r, gap)
     const tm = (t0 + t1) / 2
-    return [r.ax + dx * tm, r.ay + dy * tm]
+    return [r.ax + (r.bx - r.ax) * tm, r.ay + (r.by - r.ay) * tm]
   }
   const keys = [...routed.keys()].sort((m, n) => m - n)
   for (let i = 0; i < keys.length; i++) {
@@ -925,18 +971,10 @@ export function normalizeBoundArrows(
   return skeletons.map((raw, idx) => {
     const r = routed.get(idx)
     if (!r) return passthrough.get(idx) ?? raw
-    const { e, a, b, ax, ay, bx, by } = r
+    const { e, ax, ay, bx, by } = r
     const dx = bx - ax
     const dy = by - ay
-    const len = Math.hypot(dx, dy)
-    let t0 = internalExitT(a, dx, dy) + gap / len
-    let t1 = 1 - internalExitT(b, dx, dy) - gap / len
-    if (!(t0 < t1)) {
-      // Overlapping/nested shapes: fall back to the raw centre line; the
-      // binding focus is still 0 and Excalidraw re-routes on any move.
-      t0 = 0
-      t1 = 1
-    }
+    const [t0, t1] = trimToBoxes(r, gap)
     const sx = ax + dx * t0
     const sy = ay + dy * t0
     const ex = ax + dx * t1
@@ -961,8 +999,8 @@ const CROWDING = new Set(['text', 'rectangle', 'ellipse', 'diamond', 'image'])
  *  moment another element is drawn inside that box, name and content garble
  *  each other. Top-align the label of any shape that contains another
  *  element (or a pending stencil placement, which is about to become one),
- *  unless the author pinned `verticalAlign` explicitly. Never mutates
- *  `skeletons`. */
+ *  unless the author pinned `verticalAlign` explicitly. A box that surrounds
+ *  the shape does not count as being inside it. Never mutates `skeletons`. */
 export function topAlignCrowdedLabels(skeletons: readonly unknown[]): unknown[] {
   return skeletons.map((raw) => {
     if (!raw || typeof raw !== 'object') return raw
@@ -981,6 +1019,16 @@ export function topAlignCrowdedLabels(skeletons: readonly unknown[]): unknown[] 
       const isStamp = typeof o.stencil === 'string'
       if (!isStamp && (typeof o.type !== 'string' || !CROWDING.has(o.type))) return false
       if (!isNum(o.x) || !isNum(o.y)) return false
+      // A box drawn AROUND this shape has its centre in here too, but it is
+      // the shape's surroundings, not its content.
+      if (
+        isNum(o.width) && isNum(o.height) &&
+        o.x <= (e.x as number) && o.y <= (e.y as number) &&
+        o.x + o.width >= (e.x as number) + (e.width as number) &&
+        o.y + o.height >= (e.y as number) + (e.height as number)
+      ) {
+        return false
+      }
       const cx = o.x + (isNum(o.width) ? o.width / 2 : 0)
       const cy = o.y + (isNum(o.height) ? o.height / 2 : 0)
       return (

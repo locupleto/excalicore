@@ -311,6 +311,59 @@
           }
         }
       ]
+    },
+    {
+      "fn": "topAlignCrowdedLabels",
+      "name": "a box drawn around a shape does not crowd it, though its centre lands inside (the shelf keeps its label centred; the bookcase is crowded by the shelf)",
+      "skeletons": [
+        {
+          "id": "shelf",
+          "type": "rectangle",
+          "x": 30,
+          "y": 150,
+          "width": 540,
+          "height": 100,
+          "label": {
+            "text": "High-risk"
+          }
+        },
+        {
+          "id": "case",
+          "type": "rectangle",
+          "x": 0,
+          "y": 0,
+          "width": 600,
+          "height": 400,
+          "label": {
+            "text": "Four shelves"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "shelf",
+          "type": "rectangle",
+          "x": 30,
+          "y": 150,
+          "width": 540,
+          "height": 100,
+          "label": {
+            "text": "High-risk"
+          }
+        },
+        {
+          "id": "case",
+          "type": "rectangle",
+          "x": 0,
+          "y": 0,
+          "width": 600,
+          "height": 400,
+          "label": {
+            "text": "Four shelves",
+            "verticalAlign": "top"
+          }
+        }
+      ]
     }
   ]
 }

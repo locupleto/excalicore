@@ -1,5 +1,5 @@
 {
-  "doc": "Cases were executed by calling normalizeBoundArrows() directly from the-armory's frontend/src/pages/sketchGeometry.ts (byte-identical to the-academy's frontend/src/pages/boardGeometry.ts) with GAP=6, SPREAD=48, CLEAR=20, MIN_SEP=48, DEFAULT_DIMENSION=100 (the module's own defaults, unless a case says otherwise). TypeScript only \u2014 no Python twin exists for this pipeline; see corpus/README.md. 'board' is the twins' own second parameter (elements already on the canvas); 'skeletons' is the incoming patch. A case with an empty 'board' and both endpoint shapes inside 'skeletons' covers geometry looked up from the patch itself.",
+  "doc": "Cases were executed by calling normalizeBoundArrows() directly from the-armory's frontend/src/pages/sketchGeometry.ts (byte-identical to the-academy's frontend/src/pages/boardGeometry.ts) with GAP=6, SPREAD=48, CLEAR=20, MIN_SEP=48, DEFAULT_DIMENSION=100 (the module's own defaults, unless a case says otherwise). TypeScript only \u2014 no Python twin exists for this pipeline; see corpus/README.md. 'board' is the twins' own second parameter (elements already on the canvas); 'skeletons' is the incoming patch. A case with an empty 'board' and both endpoint shapes inside 'skeletons' covers geometry looked up from the patch itself. Since v0.13.2 the expectations are excalicore's own: a box nested in an endpoint (or around one) is no obstacle, and a segment that was shifted sideways is trimmed where it crosses its two boxes' edges, which moved the second arrow of the label-anchor case and added two cases.",
   "cases": [
     {
       "fn": "normalizeBoundArrows",
@@ -444,18 +444,154 @@
           "end": {
             "id": "b"
           },
-          "x": 114.80000000000001,
-          "y": 346.4,
-          "width": 310.4,
-          "height": 232.79999999999995,
+          "x": 84.8,
+          "y": 368.9,
+          "width": 380.4,
+          "height": 285.29999999999995,
           "points": [
             [
               0,
               0
             ],
             [
-              310.4,
-              -232.79999999999995
+              380.4,
+              -285.29999999999995
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fn": "normalizeBoundArrows",
+      "name": "a box inside the end box is not an obstacle: the arrow to a bookcase ignores its shelves",
+      "board": [
+        {
+          "id": "note",
+          "type": "rectangle",
+          "x": 100,
+          "y": 0,
+          "width": 200,
+          "height": 40
+        },
+        {
+          "id": "case",
+          "type": "rectangle",
+          "x": 0,
+          "y": 200,
+          "width": 600,
+          "height": 400
+        },
+        {
+          "id": "shelf",
+          "type": "rectangle",
+          "x": 30,
+          "y": 260,
+          "width": 540,
+          "height": 80
+        }
+      ],
+      "skeletons": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "start": {
+            "id": "note"
+          },
+          "end": {
+            "id": "case"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "start": {
+            "id": "note"
+          },
+          "end": {
+            "id": "case"
+          },
+          "x": 206.79011769041472,
+          "y": 45.802447223575875,
+          "width": 39.051343566539,
+          "height": 148.39510555284824,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              39.051343566539,
+              148.39510555284824
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "fn": "normalizeBoundArrows",
+      "name": "a segment pushed clear of a box still starts and ends on its own boxes' edges",
+      "board": [
+        {
+          "id": "a",
+          "type": "rectangle",
+          "x": 0,
+          "y": 200,
+          "width": 300,
+          "height": 300
+        },
+        {
+          "id": "b",
+          "type": "rectangle",
+          "x": 500,
+          "y": 0,
+          "width": 300,
+          "height": 40
+        },
+        {
+          "id": "wall",
+          "type": "rectangle",
+          "x": 380,
+          "y": 150,
+          "width": 300,
+          "height": 300
+        }
+      ],
+      "skeletons": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "start": {
+            "id": "a"
+          },
+          "end": {
+            "id": "b"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "ar",
+          "type": "arrow",
+          "start": {
+            "id": "a"
+          },
+          "end": {
+            "id": "b"
+          },
+          "x": 272.94204237694566,
+          "y": 196.69494675001556,
+          "width": 232.40892954550168,
+          "height": 153.38989350003112,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              232.40892954550168,
+              -153.38989350003112
             ]
           ]
         }
