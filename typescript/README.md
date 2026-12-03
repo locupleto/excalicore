@@ -12,7 +12,7 @@ render. The pieces that are the same wherever that work is done belong here.
 | `elements` | Complete Excalidraw elements built without a canvas: every field Excalidraw expects, a label bound into its box both ways, an arrow bound to its shapes, text measured by the glyph widths of Excalidraw's own fonts (`fontmetrics`). A twin of the Python module. | written (v0.13.0) |
 | `scene` | The bridge between a canvas and a language model: a scene compacted to a prompt-sized skeleton, and a validated merge patch extracted from a reply. A twin of the Python module. | written (v0.13.0) |
 | `fidelity` | Storing elements without silently breaking them: exact explode/reassemble, and the file references asset collection starts from. A twin of the Python module. | written (v0.13.0) |
-| `drawio` | A diagram as a `.drawio` file and as an editable `.drawio.svg`, built from the application's own model. Byte-identical to the Python module's output. | written (v0.13.0) |
+| `drawio` | A diagram as a `.drawio` file and as an editable `.drawio.svg`, built from the application's own model. `toDrawio` is byte-identical to the Python module's output; `toSvg` draws the simple picture v0.13.4 drew, while Python's `to_svg` has been the draw.io-faithful renderer since v0.14.0. | written (v0.13.0) |
 | `contrast` | Deciding whether a stroke colour is readable against the backgrounds it will actually sit on, and adjusting it when it is not. Palettes stay with the application; the perceptual maths does not. | planned |
 
 Every Python module has a twin here, held to the same corpus (the four that

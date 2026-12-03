@@ -36,6 +36,11 @@ in every Excalidraw-backed application.
     containers, boxes and attached arrows, written as a ``.drawio`` and as an
     editable ``.drawio.svg`` that carries the diagram in ``content``.
 
+``drawio_svg``
+    The draw.io look as Word-safe plain SVG: ``render(mxfile)``, the renderer
+    behind ``Diagram.to_svg()``. Python only; the TypeScript ``toSvg`` still
+    draws the simple picture.
+
 All are pure — no I/O, no database, no framework, no opinion about what the
 elements mean. Applications keep their own tables, prompts, and vocabulary.
 """
@@ -46,4 +51,4 @@ from . import elements, fidelity, geometry, scene, stencils, vocabulary
 
 __all__ = ["elements", "fidelity", "geometry", "scene", "stencils", "vocabulary", "__version__"]
 
-__version__ = "0.13.4"
+__version__ = "0.14.0"

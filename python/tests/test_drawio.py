@@ -187,27 +187,69 @@ class TestTheSvg(unittest.TestCase):
             ET.tostring(ET.fromstring(svg.get("content"))), ET.tostring(d.to_mxfile())
         )
 
-    def test_every_edge_is_a_polyline_with_an_arrowhead_in_its_colour(self) -> None:
+    def test_every_edge_is_a_path_with_an_arrowhead_path_in_its_colour(self) -> None:
         svg = ET.fromstring(board().to_svg())
-        lines = svg.findall(f"{SVG}polyline")
-        self.assertEqual(len(lines), 2)
-        markers = {m.get("id"): m.find(f"{SVG}path").get("fill")
-                   for m in svg.iter(f"{SVG}marker")}
-        first = lines[0].get("marker-end")[5:-1]
-        self.assertEqual(markers[first], "#123456")
+        self.assertEqual(svg.findall(f".//{SVG}polyline"), [])
+        self.assertEqual(list(svg.iter(f"{SVG}marker")), [])
+        heads = [p for p in svg.iter(f"{SVG}path")
+                 if p.get("fill") == "#123456" and p.get("d", "").endswith("Z")]
+        self.assertEqual(len(heads), 1)
+        self.assertTrue(any(p.get("stroke") == "#123456" and p.get("fill") == "none"
+                            for p in svg.iter(f"{SVG}path")))
 
     def test_the_text_is_drawn(self) -> None:
-        spans = [t.text for t in ET.fromstring(board().to_svg()).iter(f"{SVG}tspan")]
+        texts = ["".join(t.itertext()) for t in ET.fromstring(board().to_svg()).iter(f"{SVG}text")]
         for text in ("Outer", "Inner", "A box", "its tech", "Store", "Someone", "reads"):
-            self.assertIn(text, spans)
+            self.assertIn(text, texts)
 
     def test_a_long_line_is_wrapped_to_its_box(self) -> None:
         d = drawio.Diagram("x")
         d.vertex("a", ["one two three four five six seven eight nine ten"],
                  (0, 0, 100, 80), style={"fontSize": "14"})
-        spans = [t.text for t in ET.fromstring(d.to_svg()).iter(f"{SVG}tspan")]
-        self.assertGreater(len(spans), 1)
-        self.assertTrue(all(len(s) <= 12 for s in spans), spans)
+        lines = ["".join(t.itertext()) for t in ET.fromstring(d.to_svg()).iter(f"{SVG}text")]
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(all(len(s) <= 14 for s in lines), lines)
+
+    def test_a_rectangle_is_drawn_on_the_half_pixel_like_draw_io(self) -> None:
+        d = drawio.Diagram("x")
+        d.vertex("a", ["A"], (10, 20, 100, 40))
+        svg = d.to_svg().decode()
+        self.assertIn('transform="translate(0.5 0.5)"', svg)
+        self.assertIn('<rect x="10" y="20" width="100" height="40"', svg)
+
+    def test_shadow_is_an_offset_copy_underneath_without_a_filter(self) -> None:
+        d = drawio.Diagram("x")
+        d.vertex("a", ["A"], (10, 20, 100, 40), style={"shadow": "1"})
+        svg = d.to_svg().decode()
+        self.assertNotIn("filter", svg)
+        root = ET.fromstring(svg)
+        rects = [r for r in root.iter(f"{SVG}rect") if r.get("width") == "100"]
+        self.assertEqual(len(rects), 2)
+        shadow, shape = rects  # the shadow is painted first
+        self.assertEqual((shadow.get("fill"), shadow.get("fill-opacity")), ("#000000", "0.25"))
+        self.assertEqual(shape.get("fill"), "#ffffff")
+        self.assertIn('translate(2,3)', svg)
+        # the page grows to hold it: 10+100+2 right edge, 20+40+3 bottom edge, plus the 20 margin
+        x, y, w, h = map(float, root.get("viewBox").split())
+        self.assertGreaterEqual(x + w, 10 + 100 + 2 + 20)
+        self.assertGreaterEqual(y + h, 20 + 40 + 3 + 20)
+
+    def test_shadow_takes_draw_io_style_keys(self) -> None:
+        d = drawio.Diagram("x")
+        d.vertex("a", ["A"], (10, 20, 100, 40), style={
+            "shadow": "1", "shadowColor": "#336699", "shadowOpacity": "50",
+            "shadowOffsetX": "4", "shadowOffsetY": "6"})
+        svg = d.to_svg().decode()
+        self.assertIn('translate(4,6)', svg)
+        self.assertIn('fill="#336699" stroke="#336699" fill-opacity="0.5"', svg)
+
+    def test_to_svg_accepts_an_enriched_mxfile(self) -> None:
+        d = board()
+        tree = d.to_mxfile()
+        tree.find(".//mxCell[@id='a']").set("value", "Replaced")
+        svg = d.to_svg(mxfile=tree).decode()
+        self.assertIn("Replaced", svg)
+        self.assertIn("Replaced", ET.fromstring(svg).get("content"))
 
     def test_the_viewbox_encloses_every_cell(self) -> None:
         d = board()
@@ -216,6 +258,53 @@ class TestTheSvg(unittest.TestCase):
         self.assertLessEqual((x, y), (bx, by))
         self.assertGreaterEqual(x + w, bx + bw)
         self.assertGreaterEqual(y + h, by + bh)
+
+
+WORD_UNSAFE = ("<style", "foreignObject", "<marker", "filter", "<use", "<image", "<switch")
+
+
+class TestWordSafety(unittest.TestCase):
+    """Word's SVG renderer draws presentation attributes only."""
+
+    def check(self, svg: bytes) -> None:
+        text = svg.decode()
+        for bad in WORD_UNSAFE:
+            self.assertNotIn(bad, text)
+        ET.fromstring(text)
+
+    def test_the_board(self) -> None:
+        self.check(board().to_svg())
+
+    def test_every_corpus_case_that_renders(self) -> None:
+        path = Path(__file__).resolve().parents[2] / "corpus" / "drawio" / "cases.json"
+        done = 0
+        for case in json.loads(path.read_text(encoding="utf-8"))["cases"]:
+            out = case["expect"].get("svg", {}).get("output")
+            if isinstance(out, str):
+                self.check(out.encode())
+                done += 1
+        self.assertGreater(done, 20)
+
+
+class TestTheGoldenSvg(unittest.TestCase):
+    """The renderer's output for ``board()`` is pinned in ``tests/golden``. Set
+    ``EXCALICORE_UPDATE_GOLDEN=1`` to rewrite it after a deliberate change."""
+
+    def test_the_board_is_byte_for_byte_the_golden_file(self) -> None:
+        import os
+        path = Path(__file__).parent / "golden" / "board.drawio.svg"
+        got = board().to_svg()
+        if os.environ.get("EXCALICORE_UPDATE_GOLDEN"):
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(got)
+        self.assertEqual(got, path.read_bytes())
+
+    def test_the_content_attribute_round_trips_to_the_model(self) -> None:
+        d = board()
+        svg = ET.fromstring(d.to_svg())
+        again = ET.fromstring(svg.get("content"))
+        self.assertEqual(ET.tostring(again), ET.tostring(d.to_mxfile()))
+        self.assertEqual(set(cells(again)), set(cells(d.to_mxfile())))
 
 
 class TestCorpus(unittest.TestCase):

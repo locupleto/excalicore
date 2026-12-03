@@ -47,6 +47,14 @@
  * the SVG picture that holds characters outside the Basic Multilingual Plane
  * (`wrap` counts UTF-16 units here, code points in Python).
  *
+ * THE PICTURE IS PYTHON'S, TWICE OVER. Since v0.14.0 the Python `to_svg()` paints
+ * the cells the way draw.io's own export does (`excalicore/drawio_svg.py`:
+ * ArchiMate, BPMN and C4 stencils, draw.io's connector routing and arrowheads),
+ * and the TypeScript half has no twin of that renderer. `toSvg()` here still
+ * draws the simple picture v0.13.4 drew (a rectangle per box, one arrowhead
+ * for every edge), which is what `svgSimple` in the corpus holds. The `.drawio`
+ * (`toDrawio`) and the `content` of the SVG remain byte-for-byte twins.
+ *
  * Pure: no I/O, no framework, no DOM.
  */
 

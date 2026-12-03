@@ -93,6 +93,8 @@ from `python/`). Each Python suite replays its files too, so a change to
 either half that the other does not make fails a test. Same `{doc, cases}`
 shape as `geometry/`; each file's `doc` says what its cases carry.
 
+In `drawio/`, `expect.svg` is Python's draw.io-faithful render (v0.14.0, Python only); `expect.svgSimple` is the frozen simple picture the TypeScript half is fixed against.
+
 | Files | What they are for |
 | --- | --- |
 | `elements/text.json`, `elements/fontmetrics.json` | text width, measuring and wrapping in every font family, including accented Latin, CJK and emoji, ties that `round` breaks to even, and the edges of every East Asian wide range. |

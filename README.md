@@ -225,11 +225,23 @@ a container is stored relative to it, and written after it, because draw.io
 resolves a parent by id as it reads. An edge names its source and target, so
 it stays attached when a box is dragged; its ends are pinned to where they
 meet the boxes and every point between becomes a waypoint, so a bent route
-survives. `to_drawio()` writes an uncompressed `mxfile`. `to_svg()` writes a
-picture drawn to the same styles with the `mxfile` in the root's `content`
-attribute, which is draw.io's editable SVG: the editor opens it as the
-diagram, and anything else (a wiki without the draw.io app) shows the picture.
-Both files were checked by exporting them through the draw.io desktop CLI.
+survives. `to_drawio()` writes an uncompressed `mxfile`. `to_svg()` writes the
+picture draw.io's own export makes for the same model, with the `mxfile` in the
+root's `content` attribute, which is draw.io's editable SVG: the editor opens
+it as the diagram, and anything else (a wiki without the draw.io app, Word)
+shows the picture.
+
+Since v0.14.0 that picture is drawn by `excalicore.drawio_svg` (Python only),
+not by hand: shapes, connector routing (orthogonal, elbow, curved, line hops),
+arrowheads, ArchiMate, BPMN, C4 and UML shapes and Helvetica-wrapped labels,
+overlaid on draw.io's own export pixel for pixel (shapes and line ends differ
+by zero to a few hundred pixels in diagrams of hundreds of thousands). It uses
+presentation attributes only (no `<style>`, `foreignObject`, `<marker>`,
+filters or `<use>`), so Word renders it. `shadow=1` is drawn as a hard-edged offset copy (`shadowOffsetX/Y`, `shadowColor`, `shadowOpacity`, no blur) because draw.io's own shadow is a CSS filter; vertices only. `to_svg(mxfile=tree)` draws a tree the
+caller enriched (HTML labels, `<object>` placeholders) instead of the builder's
+own. The TypeScript `toSvg` is unchanged and still draws the simple picture;
+`corpus/drawio` keeps it fixed as `svgSimple`. `to_svg` and `Diagram` keep
+their signatures.
 
 No palette and no mapping from kinds to shapes: those are the application's.
 
@@ -249,14 +261,14 @@ its backgrounds) is planned for the TypeScript half.
 Python, from the `python/` subdirectory:
 
 ```
-pip install "excalicore @ git+https://github.com/locupleto/excalicore@v0.13.4#subdirectory=python"
+pip install "excalicore @ git+https://github.com/locupleto/excalicore@v0.14.0#subdirectory=python"
 ```
 
 TypeScript, from the repository root (npm cannot install a subdirectory of a
 git dependency; a `prepare` script builds `typescript/dist` on install):
 
 ```json
-"excalicore": "github:locupleto/excalicore#v0.13.4"
+"excalicore": "github:locupleto/excalicore#v0.14.0"
 ```
 
 Pin both halves to the same tag, and by tag. Canvas behaviour is the kind of thing that should only ever change

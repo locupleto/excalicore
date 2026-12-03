@@ -33,7 +33,7 @@ interface Case {
   svgOptions?: { margin?: number; background?: string }
   expect:
     | { buildError: Failure }
-    | { drawio: Result; svg: Result; bounds: [number, number, number, number] }
+    | { drawio: Result; svg: Result; svgSimple?: Result; bounds: [number, number, number, number] }
 }
 
 const fixture = JSON.parse(readFileSync(CASES, 'utf8')) as { doc: string; cases: Case[] }
@@ -83,7 +83,7 @@ for (const c of fixture.cases) {
 
     c.diagram.cells.forEach((cell) => apply(d, cell))
     assert.deepEqual(outcome(() => d.toDrawio()), c.expect.drawio, '.drawio')
-    assert.deepEqual(outcome(() => d.toSvg(c.svgOptions)), c.expect.svg, '.drawio.svg')
+    assert.deepEqual(outcome(() => d.toSvg(c.svgOptions)), c.expect.svgSimple ?? c.expect.svg, '.drawio.svg (the simple picture)')
     assert.deepEqual(d.bounds(), c.expect.bounds, 'bounds')
   })
 }
