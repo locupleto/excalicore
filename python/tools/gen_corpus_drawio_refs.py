@@ -187,8 +187,8 @@ def cases() -> dict[str, str]:
     c["c4"] = model([
         v("shape=mxgraph.c4.person2;whiteSpace=wrap;html=1;align=center;fillColor=#08427b;strokeColor=#073b6f;fontColor=#ffffff;", 20, 20, 100, 120),
         v("shape=mxgraph.c4.webBrowserContainer2;rounded=0;strokeColor2=#0E7DAD;whiteSpace=wrap;html=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 160, 20, 220, 130),
-        v("shape=mxgraph.c4.mobileDeviceContainer2;rounded=0;strokeColor2=#0E7DAD;whiteSpace=wrap;html=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 420, 20, 90, 130),
-        v("shape=mxgraph.c4.mobileDeviceContainer2;rounded=0;strokeColor2=#0E7DAD;whiteSpace=wrap;html=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 540, 40, 150, 90),
+        v("shape=mxgraph.c4.mobileDeviceContainer;rounded=0;strokeColor2=#0E7DAD;whiteSpace=wrap;html=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 420, 20, 90, 130),
+        v("shape=mxgraph.c4.mobileDeviceContainer;rounded=0;strokeColor2=#0E7DAD;whiteSpace=wrap;html=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 540, 40, 150, 90),
         v("shape=cylinder3;size=15;whiteSpace=wrap;html=1;boundedLbl=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 20, 190, 160, 110),
         v("rounded=1;arcSize=20;dashed=1;fillColor=none;strokeColor=#666666;", 230, 190, 300, 150),
         v("rounded=1;whiteSpace=wrap;html=1;fillColor=#23a2d9;strokeColor=#0e7dad;fontColor=#ffffff;", 260, 220, 120, 80),
@@ -255,6 +255,149 @@ def cases() -> dict[str, str]:
         e("html=1;edgeStyle=none;", "ch", "tg2"),
     ])
 
+
+    # --- the C4 frames with every paint property ---------------------------------------------------
+    c4p = []
+    k = 0
+    for st in [
+        "strokeColor2=#0E7DAD;fillColor=#23a2d9;strokeColor=#118acd;",
+        "fillOpacity=0;strokeOpacity=0;strokeWidth=5;dashed=1;fillColor=#23a2d9;strokeColor=#118acd;",
+        "fillColor=rgba(35,162,217,0.5);strokeColor=rgba(1,2,3,0.4);strokeColor2=#ff000080;",
+        "fillOpacity=50;strokeOpacity=30;opacity=80;fillColor=#23a2d9;strokeColor=#118acd;strokeWidth=3;",
+        "",
+    ]:
+        c4p.append(v("shape=mxgraph.c4.webBrowserContainer2;" + st, 20 + k * 220, 20, 200, 120))
+        c4p.append(v("shape=mxgraph.c4.webBrowserContainer;" + st, 20 + k * 220, 170, 200, 120))
+        c4p.append(v("shape=mxgraph.c4.mobileDeviceContainer;" + st, 20 + k * 220, 320, 80, 140))
+        c4p.append(v("shape=mxgraph.c4.mobileDeviceContainer;" + st, 120 + k * 220, 320, 100, 70))
+        k += 1
+    c4p.append(v("shape=mxgraph.c4.webBrowserContainer2;", 20, 500, 50, 30))
+    c4p.append(v("shape=mxgraph.c4.mobileDeviceContainer;", 100, 500, 44, 30))
+    c4p.append(v("shape=mxgraph.c4.mobileDeviceContainer2;fillColor=#23a2d9;strokeColor=#118acd;", 180, 500, 80, 140))
+    c["c4-paints"] = model(c4p)
+
+    # --- perimeters: triangle (every direction), hexagon, hexagon2, with several routers -------------
+    per = []
+    n = 0
+    for shape in ["triangle;direction=east;", "triangle;direction=west;", "triangle;direction=north;",
+                  "triangle;direction=south;", "triangle;", "shape=triangle;perimeter=trianglePerimeter;flipH=1;",
+                  "shape=hexagon;perimeter=hexagonPerimeter;", "shape=hexagon;perimeter=hexagonPerimeter;direction=north;",
+                  "shape=hexagon;perimeter=hexagonPerimeter2;size=0.3;",
+                  "shape=hexagon;perimeter=hexagonPerimeter2;fixedSize=1;size=30;",
+                  "shape=hexagon;perimeter=hexagonPerimeter2;direction=north;size=0.2;"]:
+        for router in ["edgeStyle=none;", "edgeStyle=orthogonalEdgeStyle;", "edgeStyle=elbowEdgeStyle;elbow=vertical;"]:
+            x0, y0 = 20 + (n % 6) * 330, 20 + (n // 6) * 190
+            sid, tid = f"ps{n}", f"pt{n}"
+            per.append(v(shape + "fillColor=#dae8fc;", x0, y0, 100, 60, id=sid))
+            per.append(v("rounded=0;fillColor=#d5e8d4;", x0 + 200 + (n % 3) * 7, y0 + 70 + (n % 4) * 5, 90, 50, id=tid))
+            per.append(e(router + "html=1;", sid, tid, id=f"pe{n}"))
+            per.append(v("rounded=0;fillColor=#f8cecc;", x0 + 120, y0 + 100, 60, 40, id=f"pu{n}"))
+            per.append(e(router + "html=1;endArrow=none;", f"pu{n}", sid, id=f"pf{n}"))
+            n += 1
+    c["perimeters"] = model(per)
+
+    # --- sourcePort / targetPort ---------------------------------------------------------------------
+    c["port-terminals"] = model([
+        v("rounded=0;fillColor=#dae8fc;", 40, 40, 200, 100, "", id="pp"),
+        v("rounded=0;fillColor=#f8cecc;", 1, 0.25, 10, 10, "", parent="pp", id="pq", rel=True,
+          extra='<mxPoint x="-5" y="-5" as="offset"/>'),
+        v("rounded=0;fillColor=#d5e8d4;", 340, 40, 100, 60, "", id="pr"),
+        e("edgeStyle=none;html=1;sourcePort=pq;", "pp", "pr"),
+        v("rounded=0;fillColor=#dae8fc;", 40, 240, 200, 100, "", id="pp2"),
+        v("rounded=0;fillColor=#f8cecc;", 0.5, 1, 10, 10, "", parent="pp2", id="pq2", rel=True,
+          extra='<mxPoint x="-5" y="-5" as="offset"/>'),
+        v("rounded=0;fillColor=#d5e8d4;", 340, 300, 100, 60, "", id="pr2"),
+        e("edgeStyle=orthogonalEdgeStyle;html=1;sourcePort=pq2;targetPort=nothere;", "pp2", "pr2"),
+        v("rounded=0;fillColor=#d5e8d4;", 40, 440, 100, 60, "", id="pr3"),
+        v("rounded=0;fillColor=#dae8fc;", 340, 440, 200, 100, "", id="pp3"),
+        v("rounded=0;fillColor=#f8cecc;", 0, 0.5, 10, 10, "", parent="pp3", id="pq3", rel=True,
+          extra='<mxPoint x="-5" y="-5" as="offset"/>'),
+        e("html=1;targetPort=pq3;", "pr3", "pp3"),
+    ])
+
+    # --- hidden terminals ------------------------------------------------------------------------------
+    c["hidden"] = model([
+        v("rounded=0;fillColor=#dae8fc;", 40, 40, 100, 60, "", id="hp"),
+        v("rounded=0;fillColor=#f8cecc;", 10, 10, 30, 40, "", parent="hp", id="hc", attrs=' visible="0"'),
+        v("rounded=0;fillColor=#d5e8d4;", 300, 40, 100, 60, "", id="ht"),
+        e("edgeStyle=none;html=1;", "hc", "ht"),
+        v("swimlane;fillColor=#fff2cc;container=1;", 40, 200, 160, 120, "", id="hs"),
+        v("swimlane;fillColor=#e1d5e7;container=1;", 10, 30, 120, 80, "", parent="hs", id="hs2", attrs=' visible="0"'),
+        v("rounded=0;fillColor=#f8cecc;", 10, 30, 40, 30, "", parent="hs2", id="hs3"),
+        v("rounded=0;fillColor=#d5e8d4;", 300, 230, 100, 60, "", id="ht2"),
+        e("edgeStyle=none;html=1;", "hs3", "ht2"),
+    ])
+
+    # --- arrowhead fill and stroke opacity ---------------------------------------------------------------
+    mo = []
+    for i, st in enumerate(["fillOpacity=50;", "fillOpacity=0;", "fillOpacity=50;strokeOpacity=30;opacity=80;strokeColor=#ff000080;",
+                            "endFill=0;fillOpacity=50;fillColor=#00ff0080;", "endArrow=block;fillOpacity=20;strokeColor=rgba(0,0,255,0.5);",
+                            "endArrow=sysMLProvInt;endSize=40;"]):
+        mo.append(e("html=1;endArrow=classic;" + st, sp=(20, 30 + i * 50), tp=(160, 30 + i * 50)))
+    c["marker-opacity"] = model(mo)
+
+    # --- alpha in swimlane bodies, text and fonts --------------------------------------------------------
+    c["alpha-text"] = model([
+        v("swimlane;startSize=24;fillColor=#0000ff;fillOpacity=50;swimlaneFillColor=#ff0000;", 20, 20, 100, 80),
+        v("swimlane;startSize=24;fillColor=rgba(0,0,255,0.2);swimlaneFillColor=rgba(255,0,0,0.4);", 140, 20, 100, 80),
+        v("swimlane;startSize=24;fillColor=#0000ff;swimlaneFillColor=#ff0000;opacity=50;", 260, 20, 100, 80),
+        v("swimlane;startSize=24;fillColor=rgba(0,0,255,0.2);swimlaneFillColor=#ff0000;", 380, 20, 100, 80),
+        v("rounded=0;html=0;fontColor=#ff000040;", 20, 140, 100, 40, "Hello"),
+        v("rounded=0;html=0;fontColor=rgba(0,128,0,0.5);", 140, 140, 100, 40, "World"),
+        v("rounded=0;html=0;fontColor=#336699;", 260, 140, 100, 40, "Plain"),
+    ])
+
+    # --- rounded triangles, swimlane absoluteArcSize -----------------------------------------------------
+    c["rounded-polygons"] = model([
+        v("swimlane;rounded=1;startSize=40;absoluteArcSize=1;arcSize=4;", 20, 20, 100, 80),
+        v("swimlane;rounded=1;startSize=40;absoluteArcSize=1;arcSize=30;", 140, 20, 100, 80),
+        v("swimlane;rounded=1;startSize=30;", 260, 20, 100, 80),
+        v("swimlane;rounded=1;startSize=30;horizontal=0;absoluteArcSize=1;arcSize=20;", 380, 20, 100, 80),
+        v("triangle;rounded=1;", 20, 140, 80, 60),
+        v("triangle;rounded=1;arcSize=40;direction=north;", 140, 140, 80, 60),
+        v("triangle;rounded=1;arcSize=10;absoluteArcSize=1;", 260, 140, 80, 60),
+        v("triangle;rounded=1;direction=west;flipV=1;", 380, 140, 80, 60),
+    ])
+
+    # --- labels: plain text, so draw.io exports <text> elements ------------------------------------------
+    lb = []
+    k = 0
+    for st, val in [
+        ("", "Plain"),
+        ("align=left;spacingLeft=10;", "Left"),
+        ("align=right;spacingRight=10;", "Right"),
+        ("verticalAlign=top;spacingTop=4;", "Top"),
+        ("verticalAlign=bottom;spacingBottom=4;", "Bottom"),
+        ("labelPosition=right;align=left;", "Outside"),
+        ("verticalLabelPosition=bottom;verticalAlign=top;", "Below"),
+        ("fontSize=20;fontStyle=1;", "Big"),
+        ("fontColor=#ff000080;", "Alpha"),
+        ("rotation=90;", "Turned"),
+        ("swimlane;startSize=24;", "Lane"),
+        ("swimlane;startSize=24;horizontal=0;", "Side"),
+        ("swimlane;startSize=24;direction=west;", "West"),
+        ("triangle;", "Tri"),
+        ("shape=doubleEllipse;", "Ring"),
+        ("rhombus;", "Dia"),
+        ("shape=cylinder3;size=15;", "Can"),
+        ("rounded=0;labelBorderColor=none;", "One&#xa;Two"),
+        ("shape=cylinder3;size=15;boundedLbl=1;", "Bound"),
+        ("shape=cylinder3;size=20;boundedLbl=1;direction=south;", "South"),
+        ("shape=cylinder3;size=20;boundedLbl=1;direction=west;", "West2"),
+        ("shape=mxgraph.c4.person2;", "Per2"),
+        ("shape=mxgraph.c4.person;", "Per1"),
+        ("shape=mxgraph.c4.mobileDeviceContainer;boundedLbl=1;", "Mob"),
+        ("shape=mxgraph.c4.mobileDeviceContainer;", "Mob2"),
+    ]:
+        k += 1
+        x0, y0 = 20 + (k % 6) * 170, 20 + (k // 6) * 120
+        lb.append(v("html=0;" + st, x0, y0, 120, 70, val))
+    lb.append(v("html=0;rounded=0;", 20, 640, 120, 60, "Offset", extra='<mxPoint x="20" y="15" as="offset"/>'))
+    lb.append(v("rounded=0;fillColor=#dae8fc;", 200, 640, 100, 60, "", id="la"))
+    lb.append(v("rounded=0;fillColor=#d5e8d4;", 420, 640, 100, 60, "", id="lc"))
+    lb.append(e("html=0;", "la", "lc", id="le").replace('value=""', 'value="Edge"'))
+    c["labels"] = model(lb)
+
     # --- every marker draw.io registers, at both ends -------------------------------------------
     kinds = ["classic", "classicThin", "block", "blockThin", "open", "openThin", "oval", "diamond",
              "diamondThin", "dash", "box", "cross", "circle", "circlePlus", "halfCircle", "async",
@@ -290,6 +433,7 @@ def export(src: Path, dst: Path) -> None:
     svg = re.sub(r"<switch>.*?</switch>", "", svg, flags=re.S)       # the text fallbacks
     svg = re.sub(r"<g><g></g></g>|<g></g>", "", svg)
     svg = re.sub(r" content=\"[^\"]*\"", "", svg, count=1)
+    svg = re.sub(r'id="ge-svg-[^"]*"', 'id="ge-svg"', svg)        # a random id: keep the files stable
     dst.write_text(svg, encoding="utf-8")
 
 

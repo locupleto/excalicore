@@ -8,6 +8,7 @@ renders the ``.drawio`` and the ``.drawio.svg`` identically.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -438,3 +439,135 @@ class TestRendererRobustness(unittest.TestCase):
         self.assertNotEqual(head("ERmany"), head("classic"))
         self.assertNotEqual(head("ERmany"), head("ERoneToMany"))
         self.assertEqual(len(head("noSuchMarkerKind")), len(head("none")))
+
+
+class TestReviewTwoReproducers(unittest.TestCase):
+    """The reproducers of the second Codex pass, each checked against numbers draw.io gives."""
+
+    @staticmethod
+    def render(cells: str, margin: float = 0) -> str:
+        from excalicore import drawio_svg
+        model = ET.fromstring('<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                              + cells + '</root></mxGraphModel></diagram></mxfile>')
+        return drawio_svg.render(model, margin=margin).decode()
+
+    @staticmethod
+    def v(i, style, x, y, w, h, parent="1", extra="", attrs="", rel=False, val=""):
+        r = ' relative="1"' if rel else ""
+        return (f'<mxCell id="{i}" value="{val}" style="{style}" vertex="1" parent="{parent}"{attrs}>'
+                f'<mxGeometry{r} x="{x}" y="{y}" width="{w}" height="{h}" as="geometry">{extra}</mxGeometry></mxCell>')
+
+    @staticmethod
+    def e(i, style, src, tgt):
+        return (f'<mxCell id="{i}" style="{style}" edge="1" parent="1" source="{src}" target="{tgt}">'
+                '<mxGeometry relative="1" as="geometry"/></mxCell>')
+
+    def test_source_port_routes_from_the_port(self) -> None:
+        v = self.v
+        svg = self.render(
+            v("p", "rounded=0;", 0, 0, 200, 100)
+            + v("q", "rounded=0;", 1, 0.25, 10, 10, parent="p", rel=True, extra='<mxPoint x="-5" y="-5" as="offset"/>')
+            + v("t", "rounded=0;", 300, 0, 100, 60)
+            + self.e("e", "edgeStyle=none;endArrow=none;sourcePort=q;", "p", "t"))
+        # from the port's right side (x = 205), not from the parent's edge (x = 200, y = 42); the exact
+        # numbers against draw.io's own export are in corpus/drawio/refs/port-terminals
+        start = re.search(r' d="M ([\d.]+) ([\d.]+)', svg)
+        self.assertEqual(float(start.group(1)), 205.0)
+        self.assertAlmostEqual(float(start.group(2)), 25.45, places=1)
+
+    def test_a_missing_port_falls_back_to_the_terminal(self) -> None:
+        v = self.v
+        svg = self.render(v("p", "rounded=0;", 0, 0, 200, 100) + v("t", "rounded=0;", 300, 0, 100, 60)
+                          + self.e("e", "edgeStyle=none;endArrow=none;sourcePort=nothere;", "p", "t"))
+        self.assertIn("M 200 ", svg)
+
+    def test_triangle_perimeter_terminals(self) -> None:
+        v = self.v
+        for style in ("triangle;", "shape=triangle;perimeter=trianglePerimeter;"):
+            svg = self.render(v("a", style, 0, 0, 100, 60) + v("b", "rounded=0;", 200, -20, 100, 60)
+                              + self.e("e", "edgeStyle=none;endArrow=none;", "a", "b"))
+            self.assertIn("M 87.5 26.25 L 200 15", svg, style)
+
+    def test_hexagon_perimeters_leave_the_slanted_side(self) -> None:
+        v = self.v
+        for per in ("hexagonPerimeter", "hexagonPerimeter2"):
+            svg = self.render(v("a", f"shape=hexagon;perimeter={per};", 0, 0, 100, 60)
+                              + v("b", "rounded=0;", 200, -60, 100, 60)
+                              + self.e("e", "edgeStyle=none;endArrow=none;", "a", "b"))
+            start = re.search(r'd="M ([\d.]+) ([\d.]+)', svg)
+            x, y = float(start.group(1)), float(start.group(2))
+            self.assertTrue(75 < x < 100 and 0 <= y <= 30, (per, x, y))       # on the upper right slant
+
+    def test_hidden_terminal_goes_to_its_visible_parent(self) -> None:
+        v = self.v
+        svg = self.render(v("p", "rounded=0;", 0, 0, 100, 60) + v("c", "rounded=0;", 10, 10, 30, 40, parent="p", attrs=' visible="0"')
+                          + v("t", "rounded=0;", 200, 0, 100, 60)
+                          + self.e("e", "edgeStyle=none;endArrow=none;", "c", "t"))
+        self.assertIn("M 100 30 L 200 30", svg)
+
+    def test_a_terminal_under_a_hidden_ancestor_draws_no_edge(self) -> None:
+        v = self.v
+        svg = self.render(v("p", "rounded=0;", 0, 0, 100, 60) + v("h", "rounded=0;", 10, 10, 60, 40, parent="p", attrs=' visible="0"')
+                          + v("c", "rounded=0;", 5, 5, 20, 20, parent="h") + v("t", "rounded=0;", 200, 0, 100, 60)
+                          + self.e("e", "edgeStyle=none;endArrow=none;", "c", "t"))
+        self.assertNotIn("M 100 30", svg)
+        self.assertEqual(len([d for d in re.findall(r' d="([^"]*)"', svg)]), 0)
+
+    def test_filled_arrowhead_takes_fill_opacity(self) -> None:
+        def head(op):
+            svg = self.render('<mxCell id="e" style="endArrow=classic;fillOpacity=%s;" edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
+                              '<mxPoint x="0" y="0" as="sourcePoint"/><mxPoint x="100" y="0" as="targetPoint"/></mxGeometry></mxCell>' % op)
+            return [m for m in re.findall(r"<path[^>]*>", svg) if 'fill="none"' not in m][0]
+        self.assertIn('fill-opacity="0"', head(0))
+        self.assertIn('fill-opacity="0.5"', head(50))
+        self.assertNotIn("fill-opacity", head(100))
+
+    def test_arc_markers_stay_inside_the_viewbox(self) -> None:
+        svg = self.render('<mxCell id="e" style="endArrow=sysMLProvInt;endSize=100;" edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
+                          '<mxPoint x="0" y="0" as="sourcePoint"/><mxPoint x="10" y="0" as="targetPoint"/></mxGeometry></mxCell>', margin=20)
+        x0 = float(re.search(r'viewBox="(-?\d+)', svg).group(1))
+        self.assertLessEqual(x0, -61)     # the semicircle (radius corrected to 51) reaches x = -41, plus the margin
+
+    def test_font_colour_alpha_is_kept(self) -> None:
+        svg = self.render(self.v("a", "rounded=0;html=0;fontColor=#ff000040;", 0, 0, 100, 40, val="Hi"))
+        t = re.search(r"<text[^>]*>", svg).group(0)
+        self.assertIn('fill="#ff0000"', t)
+        self.assertRegex(t, r'fill-opacity="0\.25"')
+
+    def test_swimlane_body_has_its_own_alpha(self) -> None:
+        svg = self.render(self.v("s", "swimlane;startSize=24;fillColor=rgba(0,0,255,0.2);swimlaneFillColor=#ff0000;", 0, 0, 100, 80))
+        paths = re.findall(r"<path[^>]*>", svg)
+        head = [p for p in paths if 'fill="#0000ff"' in p][0]
+        body = [p for p in paths if 'fill="#ff0000"' in p][0]
+        self.assertIn('fill-opacity="0.2"', head)
+        self.assertNotIn("fill-opacity", body)
+        svg = self.render(self.v("s", "swimlane;startSize=24;swimlaneFillColor=rgba(255,0,0,0.2);", 0, 0, 100, 80))
+        self.assertIn('fill-opacity="0.2"', [p for p in re.findall(r"<path[^>]*>", svg) if 'fill="#ff0000"' in p][0])
+
+    def test_rounded_triangle_is_rounded(self) -> None:
+        sharp = self.render(self.v("t", "triangle;", 0, 0, 80, 60))
+        rounded = self.render(self.v("t", "triangle;rounded=1;", 0, 0, 80, 60))
+        self.assertNotEqual(sharp, rounded)
+        self.assertRegex(rounded, r' d="M[^"]*[QC]')
+
+    def test_swimlane_absolute_arc_size(self) -> None:
+        svg = self.render(self.v("s", "swimlane;rounded=1;startSize=40;absoluteArcSize=1;arcSize=4;", 0, 0, 100, 80))
+        self.assertRegex(svg.replace(" ", ""), r"M100,40L100,2Q100,0,?98,0")
+
+    def test_c4_frames_follow_the_paint_properties(self) -> None:
+        for shape in ("mxgraph.c4.webBrowserContainer2", "mxgraph.c4.mobileDeviceContainer"):
+            svg = self.render(self.v("a", f"shape={shape};fillOpacity=0;strokeOpacity=0;strokeWidth=5;dashed=1;", 0, 0, 200, 120))
+            body = svg.split("<g transform")[1]
+            self.assertIn('stroke-width="5"', body, shape)
+            self.assertIn('stroke-dasharray="15 15"', body, shape)
+            self.assertIn('stroke-opacity="0"', body, shape)
+            self.assertIn('fill-opacity="0"', body, shape)
+        svg = self.render(self.v("a", "shape=mxgraph.c4.webBrowserContainer2;strokeColor=rgba(1,2,3,0.4);strokeColor2=#ff000080;", 0, 0, 200, 120))
+        self.assertIn('fill="#010203"', svg)
+        self.assertIn('fill-opacity="0.4"', svg)
+        self.assertIn('stroke="#ff0000"', svg)
+        self.assertIn('stroke-opacity="0.5"', svg)
+
+    def test_unregistered_c4_name_is_a_plain_rectangle(self) -> None:
+        svg = self.render(self.v("a", "shape=mxgraph.c4.mobileDeviceContainer2;fillColor=#23a2d9;", 0, 0, 80, 140))
+        self.assertEqual(len(re.findall(r"<(?:rect|path|ellipse)", svg.split("<g transform")[1])), 1)

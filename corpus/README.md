@@ -93,7 +93,11 @@ from `python/`). Each Python suite replays its files too, so a change to
 either half that the other does not make fails a test. Same `{doc, cases}`
 shape as `geometry/`; each file's `doc` says what its cases carry.
 
-In `drawio/`, `expect.svg` is Python's draw.io-faithful render (v0.14.0, Python only); `expect.svgSimple` is the frozen simple picture the TypeScript half is fixed against.
+In `drawio/cases.json`, `expect.svg` is a snapshot of Python's own render (a change detector, not evidence of fidelity: it was produced by the code it checks); `expect.svgSimple` is the frozen simple picture the TypeScript half is fixed against.
+
+## Independent references from draw.io (`drawio/refs/`)
+
+The one part of this corpus that was NOT produced by excalicore. Each `<name>.drawio` is a small generic model written by `python/tools/gen_corpus_drawio_refs.py`; each `<name>.ref.svg` is what the draw.io desktop app (the version is in `refs/VERSION`) exported for it, with the text fallbacks and the embedded model stripped. `python/tests/test_drawio_refs.py` renders every model with `excalicore.drawio_svg` and compares the two as drawings: the outline of every primitive sampled every quarter pixel within 0.3 px both ways, the same fill, stroke, width, dash and opacities, the same painting order; labels are compared from plain-text cells (string, anchor, size, colour, position within 2.5 px). The tests never need draw.io; only regenerating the references does. Where a case lists a known difference, it names the primitive and the reason.
 
 | Files | What they are for |
 | --- | --- |
@@ -101,7 +105,7 @@ In `drawio/`, `expect.svg` is Python's draw.io-faithful render (v0.14.0, Python 
 | `elements/builders.json`, `elements/labels.json`, `elements/arrows.json` | every builder, a label bound and fitted into each container kind, arrows routed to a shape's edge, bound, refitted after a move and detached. Built under a fixed id/seed/clock source (`set_source`), so whole elements compare. |
 | `scene/compact.json`, `scene/strokes.json`, `scene/stencils.json`, `scene/patch.json` | `compact` over every captured scene and its options, stroke summaries, stencil folding, and `extract_patch`/`valid_patch` over every captured reply plus the edge cases. |
 | `fidelity/explode.json`, `fidelity/reassemble.json`, `fidelity/assets.json` | the round trip, rows read by either column spelling, and the file references asset collection starts from. |
-| `drawio/cases.json` | diagrams with their exact `.drawio` and `.drawio.svg` text (compared byte for byte), and the diagrams the builder must refuse, with the error. |
+| `drawio/cases.json` | diagrams with their exact `.drawio` and `.drawio.svg` text (compared byte for byte; a snapshot, see above), and the diagrams the builder must refuse, with the error. |
 
 Regenerate a file only on purpose, after a deliberate change to the Python
 behaviour, and port the same change to the TypeScript twin in the same commit.

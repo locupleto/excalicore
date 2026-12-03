@@ -7,8 +7,8 @@ and the root's ``content`` attribute keeps the ``mxfile`` so draw.io reopens the
 
 Pure: no I/O, no framework. ``Diagram.to_svg()`` in :mod:`excalicore.drawio` calls ``render``.
 
-Lifted, with the maths unchanged, from three kits that were each checked pixel for pixel against
-draw.io's own export:
+Lifted, with the maths unchanged, from three kits that were each checked against draw.io's own
+export (by raster overlay; today's evidence is ``corpus/drawio/refs`` and its tests):
 
 - the BPMN kit (``bpmndraw``, commit 2162a68): the connector router (OrthConnector, ElbowConnector,
   SegmentConnector, perimeters, V8 fdlibm maths), the harvested arrowhead, marker and BPMN
@@ -153,6 +153,23 @@ def _colour_a(v, default=None):
     return default, None
 
 
+def _colour8(v, default=None):
+    """Like _colour, but a colour with alpha keeps it as #rrggbbaa (text runs carry paint and alpha
+    together; _text_paint splits them again)."""
+    paint, al = _colour_a(v, default)
+    if paint and al is not None and re.fullmatch(r"#[0-9a-f]{6}", paint):
+        return paint + "%02x" % int(round(al * 255))
+    return paint
+
+
+def _text_paint(c):
+    """(fill, fill-opacity or None) of a run colour."""
+    c = c or "#000000"
+    if re.fullmatch(r"#[0-9a-fA-F]{8}", c):
+        return c[:7], round(int(c[7:], 16) / 255.0, 3)
+    return c, None
+
+
 def _colour(v, default=None):
     """An SVG colour from a draw.io style value (None for 'none'); its alpha, if any, is _colour_a's."""
     return _colour_a(v, default)[0]
@@ -203,7 +220,7 @@ class _Html(HTMLParser):
             top["ul"] = True
         if tag == "font":
             if a.get("color"):
-                top["color"] = _colour(a["color"], top["color"])
+                top["color"] = _colour8(a["color"], top["color"])
             if a.get("size") in _NAMED_SIZES:
                 top["size"] = _NAMED_SIZES[a["size"]]
             if a.get("face"):
@@ -224,7 +241,7 @@ class _Html(HTMLParser):
                     top["size"] = n * (1.333 if m.group(2) == "pt" else
                                        top["size"] if m.group(2) == "em" else 1)
             elif k == "color":
-                top["color"] = _colour(v, top["color"])
+                top["color"] = _colour8(v, top["color"])
             elif k == "font-weight":
                 top["bold"] = v in ("bold", "bolder", "600", "700", "800", "900")
             elif k == "font-style":
@@ -990,8 +1007,262 @@ def _rt_perim_center(bd, pt, orth):
     return (bd[0] + bd[2] / 2.0, bd[1] + bd[3] / 2.0)
 
 
+def _rt_perim_triangle(bd, pt, orth, style):
+    """mxPerimeter.TrianglePerimeter."""
+    d = style.get("direction")
+    vert = d in ("north", "south")
+    f, g, h, k = bd
+    a = f + h / 2.0
+    l = g + k / 2.0
+    m, n, p = (f, g), (f + h, l), (f, g + k)
+    if d == "north":
+        m, n, p = p, (a, g), (f + h, g + k)
+    elif d == "south":
+        n, p = (a, g + k), (f + h, g)
+    elif d == "west":
+        m, n, p = (f + h, g), (f, l), (f + h, g + k)
+    cx, cy = pt
+    q = math.atan2(cx - a, cy - l) if vert else math.atan2(cy - l, cx - a)
+    r = math.atan2(h, k) if vert else math.atan2(k, h)
+    inside = (-r < q < r) if d in ("north", "west") else (q < -math.pi + r or q > math.pi - r)
+    if inside:
+        if orth and ((vert and m[0] <= cx <= p[0]) or (not vert and m[1] <= cy <= p[1])):
+            return (cx, m[1]) if vert else (m[0], cy)
+        if d == "north":
+            return (f + h / 2.0 + k * math.tan(q) / 2.0, g + k)
+        if d == "south":
+            return (f + h / 2.0 - k * math.tan(q) / 2.0, g)
+        if d == "west":
+            return (f + h, g + k / 2.0 + h * math.tan(q) / 2.0)
+        return (f, g + k / 2.0 - h * math.tan(q) / 2.0)
+    if orth:
+        dx, dy = a, l
+        if g <= cy <= g + k:
+            dx = a if vert else (f + h if d == "west" else f)
+            dy = cy
+        elif f <= cx <= f + h:
+            dx = cx
+            dy = (g + k if d == "north" else g) if vert else l
+        a, l = dx, dy
+    if (vert and cx <= f + h / 2.0) or (not vert and cy <= g + k / 2.0):
+        r2 = _rt_intersection(cx, cy, a, l, m[0], m[1], n[0], n[1])
+    else:
+        r2 = _rt_intersection(cx, cy, a, l, n[0], n[1], p[0], p[1])
+    return r2 if r2 is not None else (a, l)
+
+
+def _rt_perim_hexagon(bd, pt, orth, style):
+    """mxPerimeter.HexagonPerimeter (getHexagonPerimeterPoint), floors and all."""
+    e, f, g, h = bd
+    k, a = e + g / 2.0, f + h / 2.0
+    l, m = pt
+    fl = math.floor
+    n = -math.atan2(m - a, l - k)
+    pi_, q = math.pi, math.pi / 2.0
+    vert = style.get("direction") in ("north", "south")
+    b = t = (0.0, 0.0)
+    if (l < e and m < f) or (l < e and m > f + h) or (l > e + g and m < f) or (l > e + g and m > f + h):
+        orth = False
+    if orth:
+        if vert:
+            if l == k:
+                if m <= f:
+                    return (k, f)
+                if m >= f + h:
+                    return (k, f + h)
+            elif l < e:
+                if m == f + h / 4:
+                    return (e, f + h / 4)
+                if m == f + 3 * h / 4:
+                    return (e, f + 3 * h / 4)
+            elif l > e + g:
+                if m == f + h / 4:
+                    return (e + g, f + h / 4)
+                if m == f + 3 * h / 4:
+                    return (e + g, f + 3 * h / 4)
+            elif l == e:
+                if m < a:
+                    return (e, f + h / 4)
+                if m > a:
+                    return (e, f + 3 * h / 4)
+            elif l == e + g:
+                if m < a:
+                    return (e + g, f + h / 4)
+                if m > a:
+                    return (e + g, f + 3 * h / 4)
+            if m == f:
+                return (k, f)
+            if m == f + h:
+                return (k, f + h)
+            if l < k:
+                if f + h / 4 < m < f + 3 * h / 4:
+                    b, t = (e, f), (e, f + h)
+                elif m < f + h / 4:
+                    b, t = (e - fl(.5 * g), f + fl(.5 * h)), (e + g, f - fl(.25 * h))
+                elif m > f + 3 * h / 4:
+                    b, t = (e - fl(.5 * g), f + fl(.5 * h)), (e + g, f + fl(1.25 * h))
+            elif l > k:
+                if f + h / 4 < m < f + 3 * h / 4:
+                    b, t = (e + g, f), (e + g, f + h)
+                elif m < f + h / 4:
+                    b, t = (e, f - fl(.25 * h)), (e + fl(1.5 * g), f + fl(.5 * h))
+                elif m > f + 3 * h / 4:
+                    b, t = (e + fl(1.5 * g), f + fl(.5 * h)), (e, f + fl(1.25 * h))
+        else:
+            if m == a:
+                if l <= e:
+                    return (e, f + h / 2)
+                if l >= e + g:
+                    return (e + g, f + h / 2)
+            elif m < f:
+                if l == e + g / 4:
+                    return (e + g / 4, f)
+                if l == e + 3 * g / 4:
+                    return (e + 3 * g / 4, f)
+            elif m > f + h:
+                if l == e + g / 4:
+                    return (e + g / 4, f + h)
+                if l == e + 3 * g / 4:
+                    return (e + 3 * g / 4, f + h)
+            elif m == f:
+                if l < k:
+                    return (e + g / 4, f)
+                if l > k:
+                    return (e + 3 * g / 4, f)
+            elif m == f + h:
+                if l < k:
+                    return (e + g / 4, f + h)
+                if m > a:                      # (sic: draw.io tests m, not l)
+                    return (e + 3 * g / 4, f + h)
+            if l == e:
+                return (e, a)
+            if l == e + g:
+                return (e + g, a)
+            if m < a:
+                if e + g / 4 < l < e + 3 * g / 4:
+                    b, t = (e, f), (e + g, f)
+                elif l < e + g / 4:
+                    b, t = (e - fl(.25 * g), f + h), (e + fl(.5 * g), f - fl(.5 * h))
+                elif l > e + 3 * g / 4:
+                    b, t = (e + fl(.5 * g), f - fl(.5 * h)), (e + fl(1.25 * g), f + h)
+            elif m > a:
+                if e + g / 4 < l < e + 3 * g / 4:
+                    b, t = (e, f + h), (e + g, f + h)
+                elif l < e + g / 4:
+                    b, t = (e - fl(.25 * g), f), (e + fl(.5 * g), f + fl(1.5 * h))
+                elif l > e + 3 * g / 4:
+                    b, t = (e + fl(.5 * g), f + fl(1.5 * h)), (e + fl(1.25 * g), f)
+        dx, dy = k, a
+        if e <= l <= e + g:
+            dx, dy = l, (f + h if m < a else f)
+        elif f <= m <= f + h:
+            dy, dx = m, (e + g if l < k else e)
+        r2 = _rt_intersection(dx, dy, pt[0], pt[1], b[0], b[1], t[0], t[1])
+    else:
+        if vert:
+            ang = math.atan2(h / 4, g / 2)
+            if n == ang:
+                return (e + g, f + fl(.25 * h))
+            if n == q:
+                return (e + fl(.5 * g), f)
+            if n == pi_ - ang:
+                return (e, f + fl(.25 * h))
+            if n == -ang:
+                return (e + g, f + fl(.75 * h))
+            if n == -q:
+                return (e + fl(.5 * g), f + h)
+            if n == -pi_ + ang:
+                return (e, f + fl(.75 * h))
+            if -ang < n < ang:
+                b, t = (e + g, f), (e + g, f + h)
+            elif ang < n < q:
+                b, t = (e, f - fl(.25 * h)), (e + fl(1.5 * g), f + fl(.5 * h))
+            elif q < n < pi_ - ang:
+                b, t = (e - fl(.5 * g), f + fl(.5 * h)), (e + g, f - fl(.25 * h))
+            elif (pi_ - ang < n <= pi_) or (-pi_ <= n < -pi_ + ang):
+                b, t = (e, f), (e, f + h)
+            elif -q < n < -ang:
+                b, t = (e + fl(1.5 * g), f + fl(.5 * h)), (e, f + fl(1.25 * h))
+            elif -pi_ + ang < n < -q:
+                b, t = (e - fl(.5 * g), f + fl(.5 * h)), (e + g, f + fl(1.25 * h))
+        else:
+            ang = math.atan2(h / 2, g / 4)
+            if n == ang:
+                return (e + fl(.75 * g), f)
+            if n == pi_ - ang:
+                return (e + fl(.25 * g), f)
+            if n == pi_ or n == -pi_:
+                return (e, f + fl(.5 * h))
+            if n == 0:
+                return (e + g, f + fl(.5 * h))
+            if n == -ang:
+                return (e + fl(.75 * g), f + h)
+            if n == -pi_ + ang:
+                return (e + fl(.25 * g), f + h)
+            if 0 < n < ang:
+                b, t = (e + fl(.5 * g), f - fl(.5 * h)), (e + fl(1.25 * g), f + h)
+            elif ang < n < pi_ - ang:
+                b, t = (e, f), (e + g, f)
+            elif pi_ - ang < n < pi_:
+                b, t = (e - fl(.25 * g), f + h), (e + fl(.5 * g), f - fl(.5 * h))
+            elif -ang < n < 0:
+                b, t = (e + fl(.5 * g), f + fl(1.5 * h)), (e + fl(1.25 * g), f)
+            elif -pi_ + ang < n < -ang:
+                b, t = (e, f + h), (e + g, f + h)
+            elif -pi_ < n < -pi_ + ang:
+                b, t = (e - fl(.25 * g), f), (e + fl(.5 * g), f + fl(1.5 * h))
+        r2 = _rt_intersection(k, a, pt[0], pt[1], b[0], b[1], t[0], t[1])
+    return r2 if r2 is not None else (k, a)
+
+
+def _rt_polygon_point(poly, b, c):
+    """mxUtils.getPerimeterPoint: where the segment b-c crosses the polygon, nearest to c."""
+    best = None
+    for i in range(len(poly) - 1):
+        r = _rt_intersection(poly[i][0], poly[i][1], poly[i + 1][0], poly[i + 1][1], b[0], b[1], c[0], c[1])
+        if r is not None:
+            d = (c[0] - r[0]) ** 2 + (c[1] - r[1]) ** 2
+            if best is None or best[1] > d:
+                best = (r, d)
+    return best[0] if best else None
+
+
+def _rt_perim_hexagon2(bd, pt, orth, style):
+    """draw.io's HexagonPerimeter2 (size / fixedSize hexagon) through its polygon perimeter helper."""
+    fixed = str(style.get("fixedSize", "0")) != "0"
+    size = _f(style.get("size"), 20.0 if fixed else 0.25) if style.get("size") is not None \
+        else (20.0 if fixed else 0.25)
+    x, y, w, h = bd
+    cx, cy = x + w / 2.0, y + h / 2.0
+    if style.get("direction") in ("north", "south"):
+        ry = max(0.0, min(h, size)) if fixed else h * max(0.0, min(1.0, size))
+        poly = [(cx, y), (x + w, y + ry), (x + w, y + h - ry), (cx, y + h), (x, y + h - ry), (x, y + ry), (cx, y)]
+    else:
+        rx = max(0.0, min(w, size)) if fixed else w * max(0.0, min(1.0, size))
+        poly = [(x + rx, y), (x + w - rx, y), (x + w, cy), (x + w - rx, y + h), (x + rx, y + h), (x, cy), (x + rx, y)]
+    J = None
+    if orth:
+        v = [cx, cy]
+        if pt[0] < x or pt[0] > x + w:
+            v[1] = pt[1]
+            J = _rt_polygon_point(poly, v, pt)
+            if J is None:
+                v[0] = x - 1 if pt[0] > v[0] else x + w + 1
+                J = _rt_polygon_point(poly, v, pt)
+        else:
+            v[0] = pt[0]
+            J = _rt_polygon_point(poly, v, pt)
+            if J is None and (pt[1] < y or pt[1] > y + h):
+                v[1] = y - 1 if pt[1] > v[1] else y + h + 1
+                J = _rt_polygon_point(poly, v, pt)
+    return J if J is not None else _rt_polygon_point(poly, (cx, cy), pt)
+
+
 _RT_PERIMETERS = {"rectanglePerimeter": _rt_perim_rect, "ellipsePerimeter": _rt_perim_ellipse,
-                  "rhombusPerimeter": _rt_perim_rhombus, "centerPerimeter": _rt_perim_center}
+                  "rhombusPerimeter": _rt_perim_rhombus, "centerPerimeter": _rt_perim_center,
+                  "trianglePerimeter": _rt_perim_triangle, "hexagonPerimeter": _rt_perim_hexagon,
+                  "hexagonPerimeter2": _rt_perim_hexagon2}
+_RT_NEEDS_STYLE = (_rt_perim_triangle, _rt_perim_hexagon, _rt_perim_hexagon2)
 
 
 _RT_RECT_SHAPES = ("rectangle", "label", "process", "internalStorage")
@@ -1101,10 +1372,14 @@ def _rt_perim_fn(style):
     per = style.get("perimeter")
     first = style.get("__first", "")
     if per is None:
-        per = {"ellipse": "ellipsePerimeter", "rhombus": "rhombusPerimeter"}.get(first, "rectanglePerimeter")
+        per = {"ellipse": "ellipsePerimeter", "rhombus": "rhombusPerimeter",
+               "triangle": "trianglePerimeter"}.get(first, "rectanglePerimeter")
     if per not in _RT_PERIMETERS:
         raise NotImplementedError("perimeter " + str(per))
-    return _RT_PERIMETERS[per]
+    fn = _RT_PERIMETERS[per]
+    if fn in _RT_NEEDS_STYLE:
+        return lambda bd, pt, orth: fn(bd, pt, orth, style)
+    return fn
 
 
 def _rt_perimeter_bounds(state, spacing=0.0):
@@ -1659,8 +1934,65 @@ def _rt_orth(estyle, b, c, ctrl, e, abs_pts):
             a += 1
 
 
+def _rt_entity_relation(estyle, b, c, ctrl, e, abs_pts):
+    """mxEdgeStyle.EntityRelation: leave each end sideways by `segment` (30), join them with a diagonal
+    (or a bracket when both ends face the same side)."""
+    seg = _f(estyle.get("segment"), 30.0)
+    k, l = abs_pts[0], abs_pts[-1]
+    lt = lambda q, r: q < r
+    m = False
+    if b is not None:
+        rx = getattr(b, "relx", None)
+        if rx is not None:
+            m = 0.5 >= rx
+        elif c is not None:
+            m = lt(l[0] if l is not None else c.x + c.w, k[0] if k is not None else b.x)
+    if k is not None:
+        b = _RS(k[0], k[1], 0, 0)
+    elif b is not None:
+        p = _rt_port_constraints(b, estyle, True, 0)
+        if p != 0 and p != _DM_W + _DM_E:
+            m = p == _DM_W
+    else:
+        return
+    n = True
+    if c is not None:
+        rx = getattr(c, "relx", None)
+        if rx is not None:
+            n = 0.5 >= rx
+        elif b is not None:
+            n = lt(k[0] if k is not None else b.x + b.w, l[0] if l is not None else c.x)
+    if l is not None:
+        c = _RS(l[0], l[1], 0, 0)
+    elif c is not None:
+        p = _rt_port_constraints(c, estyle, False, 0)
+        if p != 0 and p != _DM_W + _DM_E:
+            n = p == _DM_W
+    if b is not None and c is not None:
+        a = b.x if m else b.x + b.w
+        by = b.rcy()
+        kx = c.x if n else c.x + c.w
+        cy = c.rcy()
+        g = (a + (-seg if m else seg), by)
+        ll = (kx + (-seg if n else seg), cy)
+        if m == n:
+            d = min(a, kx) - seg if m else max(a, kx) + seg
+            e.append((d, by))
+            e.append((d, cy))
+        else:
+            if lt(g[0], ll[0]) == m:
+                d = by + (cy - by) / 2.0
+                e.append(g)
+                e.append((g[0], d))
+                e.append((ll[0], d))
+            else:
+                e.append(g)
+            e.append(ll)
+
+
 _EDGE_STYLES = {"orthogonalEdgeStyle": _rt_orth, "elbowEdgeStyle": _rt_elbow, "sideToSideEdgeStyle": _rt_side_to_side,
-                "topToBottomEdgeStyle": _rt_top_to_bottom, "segmentEdgeStyle": _rt_segment}
+                "topToBottomEdgeStyle": _rt_top_to_bottom, "segmentEdgeStyle": _rt_segment,
+                "entityRelationEdgeStyle": _rt_entity_relation}
 
 
 
@@ -1668,15 +2000,19 @@ def _sv_num(v, default):
     return _f(v, default) if v not in (None, "") else default
 
 
-def _dio_path(st, S, T, ctrl, term=None):
+def _dio_path(st, S, T, ctrl, term=None, S0=None, T0=None):
     """The polyline draw.io draws for an edge with style dict `st`, end states S and T (_RS, or None
     for a loose end), waypoints `ctrl` (absolute) and loose-end points `term` ({"sourcePoint": (x, y),
     "targetPoint": (x, y)}): terminal points, the style's router, floating ends. Raises
-    NotImplementedError for what the port leaves out (the caller then draws its own simple route)."""
+    NotImplementedError for what the port leaves out (the caller then draws its own simple route).
+    S and T are the states of the sourcePort / targetPort cells when the style names them (what the
+    routers and a floating end's perimeter use, as getTerminalPort), S0 and T0 the visible terminals
+    themselves (what the fixed points and the aim of the other end use); they default to S and T."""
     term = term or {}
-    if _js_is1(st, "fixedPointSpacing", 0) or _js_val(st, "sourcePort") is not None or \
-            _js_val(st, "targetPort") is not None:
-        raise NotImplementedError("fixedPointSpacing / sourcePort / targetPort")
+    S0 = S if S0 is None else S0
+    T0 = T if T0 is None else T0
+    if _js_is1(st, "fixedPointSpacing", 0):
+        raise NotImplementedError("fixedPointSpacing")
     # `none` names no router in draw.io's registry: the edge is routed by its waypoints alone, but its
     # ends still go through the terminal-point pipeline (rotation, flips, ports), as with noEdgeStyle.
     name = None if st.get("noEdgeStyle") == "1" or st.get("edgeStyle") == "none" else st.get("edgeStyle")
@@ -1695,8 +2031,8 @@ def _dio_path(st, S, T, ctrl, term=None):
         if s is None:
             return term.get("sourcePoint" if pre == "exit" else "targetPoint")
         return None
-    p0, pn = fixed("exit", S), fixed("entry", T)
-    if S is None and p0 is None or T is None and pn is None:
+    p0, pn = fixed("exit", S0), fixed("entry", T0)
+    if S0 is None and p0 is None or T0 is None and pn is None:
         raise NotImplementedError("dangling")
     ab = [p0, pn]
     if fn is not None:
@@ -1715,9 +2051,9 @@ def _dio_path(st, S, T, ctrl, term=None):
             d = (other.cx(), other.cy())
         return d
     if e[-1] is None and T is not None:
-        e[-1] = _rt_floating(T, nextpt(False, S), orth, st, False)
+        e[-1] = _rt_floating(T, nextpt(False, S0), orth, st, False)
     if e[0] is None and S is not None:
-        e[0] = _rt_floating(S, nextpt(True, T), orth, st, True)
+        e[0] = _rt_floating(S, nextpt(True, T0), orth, st, True)
     if len(e) > 2 and (fn is _rt_elbow or fn is _rt_side_to_side or fn is _rt_top_to_bottom
                        or (fn is _rt_orth and not ctrl)):
         dup = lambda a, b: a is not None and b is not None and abs(a[0] - b[0]) < 0.01 and abs(a[1] - b[1]) < 0.01
@@ -2638,7 +2974,7 @@ _ICONS = {
         ('p', 'M-20 7 L-5 7 L-5 16.35 C-5.99 15.61 -7.34 15.19 -8.75 15.19 C-10.16 15.19 -11.51 15.61 -12.5 16.35 C-13.49 17.09 -14.84 17.51 -16.25 17.51 C-17.66 17.51 -19.01 17.09 -20 16.35 Z', 'f', 1.0, '', ''),
     ),
     'device': (
-        ('p', 'M-20 5 L-5 5 L-5 18.2 L-20 18.2 Z', 'f', 1.0, '', ''),
+        ('p', 'M-18.5 5 L-6.5 5 A1.5 1.5 0 0 1 -5 6.5 L-5 16.7 A1.5 1.5 0 0 1 -6.5 18.2 L-18.5 18.2 A1.5 1.5 0 0 1 -20 16.7 L-20 6.5 A1.5 1.5 0 0 1 -18.5 5 Z', 'f', 1.0, '', ''),
         ('p', 'M-18.5 18.2 L-20 20 L-5 20 L-6.5 18.2', 'f', 1.0, '', ''),
     ),
     'distribution': (
@@ -3039,6 +3375,57 @@ class _ArchimateBrush(object):
 _PATH_TOK = re.compile(r"([A-Za-z])|(-?\d*\.?\d+(?:e-?\d+)?)")
 
 
+def _arc_extent(p0, a):
+    """Points that bound the SVG elliptical arc from p0 with parameters a = rx ry rot large sweep x y
+    (the radii corrected as SVG demands): its ends and the extreme points of the whole ellipse that
+    the arc passes through."""
+    rx, ry = abs(a[0]), abs(a[1])
+    x1, y1, x2, y2 = p0[0], p0[1], a[5], a[6]
+    if rx == 0 or ry == 0 or (x1 == x2 and y1 == y2):
+        return [(x1, y1), (x2, y2)]
+    phi = math.radians(a[2])
+    cp, sp = math.cos(phi), math.sin(phi)
+    dx, dy = (x1 - x2) / 2.0, (y1 - y2) / 2.0
+    x1p, y1p = cp * dx + sp * dy, -sp * dx + cp * dy
+    lam = (x1p / rx) ** 2 + (y1p / ry) ** 2
+    if lam > 1:
+        rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+    num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p
+    den = rx * rx * y1p * y1p + ry * ry * x1p * x1p
+    co = math.sqrt(max(0.0, num / den)) if den else 0.0
+    if bool(a[3]) == bool(a[4]):
+        co = -co
+    cxp, cyp = co * rx * y1p / ry, -co * ry * x1p / rx
+    cx = cp * cxp - sp * cyp + (x1 + x2) / 2.0
+    cy = sp * cxp + cp * cyp + (y1 + y2) / 2.0
+    t1 = math.atan2((y1p - cyp) / ry, (x1p - cxp) / rx)
+    t2 = math.atan2((-y1p - cyp) / ry, (-x1p - cxp) / rx)
+    dt = t2 - t1
+    if a[4] and dt < 0:
+        dt += 2 * math.pi
+    elif not a[4] and dt > 0:
+        dt -= 2 * math.pi
+    pts = [(x1, y1), (x2, y2)]
+    # the angles at which x or y of the rotated ellipse is extreme
+    cands = []
+    tx = math.atan2(-ry * sp, rx * cp)
+    ty = math.atan2(ry * cp, rx * sp)
+    for t0 in (tx, tx + math.pi, ty, ty + math.pi):
+        k = (t0 - t1) / dt if dt else None
+        if dt >= 0:
+            m = (t0 - t1) % (2 * math.pi)
+            ok = m <= dt
+        else:
+            m = (t1 - t0) % (2 * math.pi)
+            ok = m <= -dt
+        if ok:
+            cands.append(t0)
+    for t0 in cands:
+        pts.append((cx + rx * math.cos(t0) * cp - ry * math.sin(t0) * sp,
+                    cy + rx * math.cos(t0) * sp + ry * math.sin(t0) * cp))
+    return pts
+
+
 def _el_box(e):
     """(x0, y0, x1, y1) of what an SVG element draws, ignoring its stroke, or None. Paths are read for
     their absolute commands (control points count, which can only over-estimate)."""
@@ -3067,6 +3454,7 @@ def _el_box(e):
                     elif cmd == "V":
                         cy = a[0]
                     elif cmd == "A":
+                        pts.extend(_arc_extent((cx, cy), a))
                         cx, cy = a[5], a[6]
                     else:
                         for i in range(0, len(a) - 1, 2):
@@ -3319,9 +3707,9 @@ class _Page(object):
             return "actor"
         if "c4.person" in s:
             return "person"
-        if "webbrowser" in s:
+        if s in ("mxgraph.c4.webbrowsercontainer", "mxgraph.c4.webbrowsercontainer2"):
             return "browser"
-        if "mobiledevice" in s:
+        if s == "mxgraph.c4.mobiledevicecontainer":
             return "mobile"
         if s in ("cylinder3", "cylinder"):
             return "cylinder3"
@@ -3416,7 +3804,7 @@ class _Page(object):
         elif shape == "actor":
             self._actor(sg, x, y, w, h, a)
         elif shape == "person":
-            self._person(sg, x, y, w, h, a)
+            self._person(sg, x, y, w, h, a, c)
         elif shape == "browser":
             self._browser(sg, x, y, w, h, c)
         elif shape == "mobile":
@@ -3447,7 +3835,12 @@ class _Page(object):
         elif shape == "triangle":
             # mxTriangle always paints the east-pointing triangle; direction and flips turn the box
             # (_sv_shape_turn), so applying the direction here again would turn it twice.
-            self._el(sg, "polygon", points=self._pts([(x, y), (x + w, y + h / 2), (x, y + h)]), **a)
+            tri = [(x, y), (x + w, y + h / 2), (x, y + h)]
+            if st.get("rounded") == "1":
+                # mxShape.addPoints: the corners are cut arcSize / 2 along each side
+                self._el(sg, "path", d=_poly_path(tri, _f(st.get("arcSize"), 20) / 2.0), **a)
+            else:
+                self._el(sg, "polygon", points=self._pts(tri), **a)
         elif shape == "note":
             k = min(max(_f(st.get("size"), 30), 0), w, h)
             self._el(sg, "polygon", points=self._pts([(x, y), (x + w - k, y), (x + w, y + k),
@@ -3503,10 +3896,13 @@ class _Page(object):
     def _pts(pts):
         return " ".join("%s,%s" % (_n(px), _n(py)) for px, py in pts)
 
-    def _person(self, g, x, y, w, h, a):
-        m = min(w, h)
-        hr = 0.225 * m
-        top = y + 0.36 * m
+    def _person(self, g, x, y, w, h, a, c=None):
+        """mxShapeC4Person2 (head diameter .45 of the smaller side) and mxShapeC4Person (the smaller of
+        half the width and a third of the height); the body's corners have the head's radius."""
+        v1 = c is not None and (c.style.get("shape") or "").lower() == "mxgraph.c4.person"
+        dia = min(w / 2.0, h / 3.0) if v1 else min(0.45 * w, 0.45 * h)
+        hr = dia / 2.0
+        top = y + 0.8 * dia
         k = min(hr, w / 2.0, (y + h - top) / 2.0)
         head = dict(cx=x + w / 2.0, cy=y + hr, rx=hr, ry=hr)
         self._el(g, "ellipse", **dict(head, **a))
@@ -3517,40 +3913,87 @@ class _Page(object):
         self._el(g, "path", d=d, **a)
         self._el(g, "ellipse", **dict(head, **a))
 
-    def _browser(self, g, x, y, w, h, c):
+    def _c4_paints(self, c):
+        """Paint attributes of the C4 browser and device frames, as draw.io's canvas holds them:
+        the frame is FILLED with strokeColor and OUTLINED with strokeColor2 (width and dash from the
+        style), the inner pieces are filled with fillColor and never outlined; every colour keeps its
+        own alpha, and fillOpacity / strokeOpacity apply to every fill / stroke."""
         st = c.style
-        fill = _colour(st.get("fillColor"), "#23A2D9")
-        edge = _colour(st.get("strokeColor"), "#118ACD")
-        line = _colour(st.get("strokeColor2"), "#0E7DAD")
-        self._el(g, "rect", x=x, y=y, width=w, height=h, rx=8, ry=8, fill=edge or "none",
-                 stroke=line or "none")
-        tabw = max(w - 61, 10)
-        self._el(g, "rect", x=x + 5, y=y + 5, width=tabw, height=12, rx=3, ry=3, fill=fill)
-        for k in range(3):
-            bx = x + w - 51 + 17 * k
-            self._el(g, "rect", x=bx, y=y + 5, width=12, height=12, rx=3, ry=3, fill=fill)
-        self._el(g, "rect", x=x + 5, y=y + 22, width=max(w - 10, 1), height=max(h - 27, 1),
-                 rx=8, ry=8, fill=fill)
+        fop = min(max(_f(st.get("fillOpacity"), 100), 0.0), 100.0) / 100.0
+        sop = min(max(_f(st.get("strokeOpacity"), 100), 0.0), 100.0) / 100.0
+        sw = _f(st.get("strokeWidth"), 1.0)
+
+        def fills(paint, al):
+            d = {"fill": paint or "none", "stroke": "none"}
+            o = (al if al is not None else 1.0) * fop
+            if paint and o < 1.0:
+                d["fill-opacity"] = _n(o)
+            return d
+        ff, ffa = _colour_a(st.get("strokeColor"), "#000000")
+        frame = fills(ff, ffa)
+        line, la = _colour_a(st.get("strokeColor2"), "#0E7DAD")
+        frame["stroke"] = line or "none"
+        if line:
+            if sw != 1:
+                frame["stroke-width"] = _n(sw)
+            o = (la if la is not None else 1.0) * sop
+            if o < 1.0:
+                frame["stroke-opacity"] = _n(o)
+            if st.get("dashed") == "1":
+                dash = _sv_dash(st, sw)
+                if dash:
+                    frame["stroke-dasharray"] = dash
+        inner, ia = _colour_a(st.get("fillColor"), "#ffffff")
+        return frame, fills(inner, ia), fop
+
+    def _browser(self, g, x, y, w, h, c):
+        """mxShapeC4WebBrowserContainer(2): a rounded frame, then (when there is room) the tab strip
+        and the page area as one filled path. The first version fills the inner pieces #23A2D9 and
+        paints its frame in the cell's own fill and stroke."""
+        if (c.style.get("shape") or "").lower().endswith("webbrowsercontainer"):
+            a = self._paint(c, "#ffffff")
+            frame = a
+            _, inner, fop = self._c4_paints(c)
+            inner = {"fill": "#23A2D9", "stroke": "none"}
+            if fop < 1.0:
+                inner["fill-opacity"] = _n(fop)
+        else:
+            frame, inner, _ = self._c4_paints(c)
+
+        def arc(r, ex, ey):
+            return "A%s,%s 0 0 1 %s,%s" % (_n(r), _n(r), _n(x + ex), _n(y + ey))
+
+        def mv(px, py):
+            return "M%s,%s" % (_n(x + px), _n(y + py))
+
+        def ln(px, py):
+            return "L%s,%s" % (_n(x + px), _n(y + py))
+
+        def pill(x0, y0, x1, y1, r):
+            return mv(x0, y0 + r) + arc(r, x0 + r, y0) + ln(x1 - r, y0) + arc(r, x1, y0 + r) \
+                + ln(x1, y1 - r) + arc(r, x1 - r, y1) + ln(x0 + r, y1) + arc(r, x0, y1 - r) + "Z"
+        self._el(g, "path", d=pill(0, 0, w, h, 8), **frame)
+        if w > 61 and h > 39:
+            tabs = [(5, 5, w - 56, 17), (w - 51, 5, w - 39, 17), (w - 34, 5, w - 22, 17), (w - 17, 5, w - 5, 17)]
+            d = "".join(pill(x0, y0, x1, y1, 3) for x0, y0, x1, y1 in tabs)
+            d += pill(5, 22, w - 5, h - 5, 8)
+            self._el(g, "path", d=d, **inner)
 
     def _mobile(self, g, x, y, w, h, c):
-        st = c.style
-        fill = _colour(st.get("fillColor"), "#23A2D9")
-        edge = _colour(st.get("strokeColor"), "#118ACD")
-        line = _colour(st.get("strokeColor2"), "#0E7DAD")
-        self._el(g, "rect", x=x, y=y, width=w, height=h, rx=12, ry=12, fill=edge or "none",
-                 stroke=line or "none")
-        if h > w:
-            self._el(g, "rect", x=x + 8, y=y + 24, width=max(w - 16, 1), height=max(h - 48, 1),
-                     rx=4, ry=4, fill=fill)
-            self._el(g, "rect", x=x + w / 2 - 12, y=y + 10, width=24, height=4, rx=2, ry=2,
-                     fill=fill)
-            self._el(g, "ellipse", cx=x + w / 2, cy=y + h - 12, rx=5, ry=5, fill=fill)
-        else:
-            self._el(g, "rect", x=x + 24, y=y + 8, width=max(w - 48, 1), height=max(h - 16, 1),
-                     rx=4, ry=4, fill=fill)
-            self._el(g, "rect", x=x + 10, y=y + h / 2 - 12, width=4, height=24, rx=2, ry=2,
-                     fill=fill)
-            self._el(g, "ellipse", cx=x + w - 12, cy=y + h / 2, rx=5, ry=5, fill=fill)
+        """mxShapeC4MobileDeviceContainer: a rounded frame (radius 12), then the screen, the speaker
+        slot and the button, when there is room (bezels 8 and 24, by orientation)."""
+        frame, inner, _ = self._c4_paints(c)
+        self._el(g, "rect", x=x, y=y, width=w, height=h, rx=12, ry=12, **frame)
+        portrait = h > w
+        bx, by = (8, 24) if portrait else (24, 8)
+        if w > 2 * bx + 24 and h > 2 * by + 24:
+            self._el(g, "rect", x=x + bx, y=y + by, width=w - 2 * bx, height=h - 2 * by, rx=4, ry=4, **inner)
+            if portrait:
+                self._el(g, "rect", x=x + (w - 24) / 2.0, y=y + (24 - 4) / 2.0, width=24, height=4, rx=2, ry=2, **inner)
+                self._el(g, "ellipse", cx=x + w / 2.0, cy=y + h - (24 + 10) / 2.0 + 5, rx=5, ry=5, **inner)
+            else:
+                self._el(g, "rect", x=x + (24 - 4) / 2.0, y=y + (h - 24) / 2.0, width=4, height=24, rx=2, ry=2, **inner)
+                self._el(g, "ellipse", cx=x + w - (24 + 10) / 2.0 + 5, cy=y + h / 2.0, rx=5, ry=5, **inner)
 
     def _cylinder(self, g, x, y, w, h, c, a):
         """cylinder3, drawn upright into the (already turned) box."""
@@ -3593,11 +4036,23 @@ class _Page(object):
         horiz = st.get("horizontal") != "0"
         start = min(_f(st.get("startSize"), 23), h if horiz else w)
         body = dict(a)
-        body["fill"] = _colour(st.get("swimlaneFillColor"), None) or "none"
+        sf, sfa = _colour_a(st.get("swimlaneFillColor"), None)
+        body["fill"] = sf or "none"
+        # the body has its own colour alpha; the shape's fillOpacity is shared, the header's colour alpha is not
+        body.pop("fill-opacity", None)
+        bfo = (sfa if sfa is not None else 1.0) * min(max(_f(st.get("fillOpacity"), 100), 0.0), 100.0) / 100.0
+        if sf and bfo < 1.0:
+            body["fill-opacity"] = _n(bfo)
         line = dict(a)
         line["fill"] = "none"
+        line.pop("fill-opacity", None)
         rounded = st.get("rounded") == "1"
-        arc = min(start, start * _f(st.get("arcSize"), 15) / 100.0 * 3) if rounded else 0.0
+        if not rounded:
+            arc = 0.0
+        elif st.get("absoluteArcSize") == "1":
+            arc = min(start, _f(st.get("arcSize"), 20) / 2.0)
+        else:
+            arc = min(start, start * _f(st.get("arcSize"), 15) / 100.0 * 3)
 
         def P(*pts):
             return "".join(("M" if i == 0 else "L") + "%s,%s" % (_n(x + px), _n(y + py))
@@ -3639,7 +4094,7 @@ class _Page(object):
         fs = _f(st.get("fontSize"), default_size)
         fst = int(_f(st.get("fontStyle"), 0))
         return {"size": fs, "bold": bool(fst & 1), "italic": bool(fst & 2), "ul": bool(fst & 4),
-                "color": _colour(st.get("fontColor"), "#000000") or "#000000",
+                "color": _colour8(st.get("fontColor"), "#000000") or "#000000",
                 "face": st.get("fontFamily"), "align": None}
 
     def _lines(self, c, base):
@@ -3665,20 +4120,29 @@ class _Page(object):
         g = self._text_group(g, c)
         l = t = r = b = 0.0
         if shape == "person":
-            t = 0.36 * min(w, h)
-        elif shape == "cylinder3":
-            k = min(max(_f(st.get("size"), 15), 0), h / 2.0) / 15.0
+            # mxShapeC4Person2 / mxShapeC4Person getLabelMargins: the label starts below the head
+            if (st.get("shape") or "").lower() == "mxgraph.c4.person":
+                t = 0.8 * min(w / 2.0, h / 3.0)
+            else:
+                t = 0.8 * min(0.45 * w, 0.45 * h)
+        elif shape == "cylinder3" and st.get("boundedLbl") not in (None, ""):
+            # cylinder3.getLabelMargins: below the lid (twice the lip) and a little off the bottom
+            q = _f(st.get("size"), 15)      # (a lid of "0" is a non-empty string: still truthy in JS)
+            top, bot = min(h, 2 * q), max(0.0, 0.3 * q)
             d = st.get("direction", "east")
             if d == "south":
-                l, r = 5 * k, 30 * k
+                l, r = bot, top
             elif d == "north":
-                l, r = 30 * k, 5 * k
+                l, r = top, bot
             elif d == "west":
-                b = 26 * k
+                t, b = bot, top
             else:
-                t = 26 * k
-        elif shape == "mobile":
-            l = r = 8 if h > w else 24
+                t, b = top, bot
+        elif shape == "mobile" and st.get("boundedLbl") not in (None, ""):
+            if h > w:
+                l, t, r, b = 8, 24, 8, 24
+            else:
+                l, t, r, b = 24, 8, 24, 8
         elif shape == "doubleellipse":
             l = r = t = b = self._ring_margin(c, w, h)
         rx, ry, rw, rh = x, y, w, h
@@ -3830,10 +4294,13 @@ class _Page(object):
 
     def _text(self, g, runs, x, y, anchor, face):
         def attrs(r):
-            a = {"font-size": _n(r[1]), "fill": r[5] or "#000000",
+            fill, fop = _text_paint(r[5])
+            a = {"font-size": _n(r[1]), "fill": fill,
                  "font-weight": "bold" if r[2] else "normal",
                  "font-style": "italic" if r[3] else "normal",
                  "text-decoration": "underline" if r[4] else "none"}
+            if fop is not None:
+                a["fill-opacity"] = _n(fop)
             if len(r) > 6 and r[6]:
                 a["font-family"] = _family(r[6])
             return a
@@ -3875,16 +4342,28 @@ class _Page(object):
         c = self.cells.get(cid) if cid else None
         best, seen = c, 0
         while c is not None and seen < 10000:
-            if not c.visible or c.collapsed:
+            # isCellVisible(best) || isCellCollapsed(terminal): the SELECTED terminal's own flag, then
+            # each ancestor's collapsed flag
+            if not best.visible or c.collapsed:
                 best = c
             c = self.cells.get(c.parent)
             seen += 1
         return best.id if best is not None and best.vertex else (cid if best is None else None)
 
+    def _shown(self, c):
+        """A cell has a state in draw.io only when it and every ancestor are visible."""
+        seen = 0
+        while c is not None and seen < 10000:
+            if not c.visible:
+                return False
+            c = self.cells.get(c.parent)
+            seen += 1
+        return True
+
     def _terminal(self, cid):
         cid = self._visible(cid)
         c = self.cells.get(cid) if cid else None
-        return c if c is not None and c.vertex else None
+        return c if c is not None and c.vertex and self._shown(c) else None
 
     def _perimeter(self, c, tx, ty):
         """Where the ray from the centre of c towards (tx,ty) leaves c."""
@@ -3932,15 +4411,26 @@ class _Page(object):
             out.append(p)
         return out
 
-    def _rstate(self, cid):
+    def _port_cell(self, port):
+        """mxGraphView.getTerminalPort: the cell a sourcePort/targetPort names, when it has a state
+        (a visible vertex with no collapsed or hidden ancestor); otherwise None."""
+        c = self.cells.get(port) if port else None
+        if c is None or not c.vertex:
+            return None
+        return c if self._visible(port) == port and self._shown(c) else None
+
+    def _rstate(self, cid, port=None):
         """An end of an edge as draw.io's routers see it (position, size, style), or None."""
-        t = self.cells.get(self._visible(cid)) if cid else None
-        if t is None or not t.vertex:
+        t = (self._port_cell(port) if cid else None) or (self.cells.get(self._visible(cid)) if cid else None)
+        if t is None or not t.vertex or not self._shown(t):
             return None
         x, y, w, h = self.box(t)
         cs = _sty(t.mx.get("style"))
         cs["__first"] = (t.mx.get("style") or "").split(";")[0]
-        return _RS(x, y, w, h, cs)
+        r = _RS(x, y, w, h, cs)
+        if t.rel:
+            r.relx = t.x        # a relative geometry: the fraction along its parent
+        return r
 
     def _route(self, c):
         """The points the edge is drawn through: draw.io's own routing (its terminal points, port
@@ -3953,11 +4443,14 @@ class _Page(object):
                 term["sourcePoint"] = (c.sp[0] + ox, c.sp[1] + oy)
             if c.tp is not None:
                 term["targetPoint"] = (c.tp[0] + ox, c.tp[1] + oy)
-            S, T = self._rstate(c.src), self._rstate(c.tgt)
+            sty0 = _sty(c.mx.get("style"))
+            S = self._rstate(c.src, sty0.get("sourcePort"))
+            T = self._rstate(c.tgt, sty0.get("targetPort"))
+            S0, T0 = self._rstate(c.src), self._rstate(c.tgt)
             if S is not None and self._visible(c.src) == self._visible(c.tgt) and not c.pts:
                 raise NotImplementedError("loop")
             out = _dio_path(_sty(c.mx.get("style")), S, T,
-                            [(px + ox, py + oy) for px, py in c.pts], term)
+                            [(px + ox, py + oy) for px, py in c.pts], term, S0, T0)
             if len(out) >= 2 and all(math.isfinite(a) and math.isfinite(b) for a, b in out):
                 return out
         except (NotImplementedError, KeyError, ValueError, ZeroDivisionError, IndexError,
@@ -4081,7 +4574,8 @@ class _Page(object):
         # opacity (which would also darken where the line and its head overlap).
         op = min(max(_f(st.get("opacity"), 100), 0.0), 100.0) / 100.0
         so = op * min(max(_f(st.get("strokeOpacity"), 100), 0.0), 100.0) / 100.0 * (sa if sa is not None else 1.0)
-        fo = op * (sa if sa is not None else 1.0)
+        # a filled head is painted in the stroke colour, with the fill alpha (fillOpacity) as its alpha
+        fo = op * min(max(_f(st.get("fillOpacity"), 100), 0.0), 100.0) / 100.0 * (sa if sa is not None else 1.0)
         clean = [list(pts[0])]
         for p in pts[1:]:
             if abs(p[0] - clean[-1][0]) > 0.01 or abs(p[1] - clean[-1][1]) > 0.01:
@@ -4105,7 +4599,7 @@ class _Page(object):
                     return
                 dx, dy = line[j][0] - line[i][0], line[j][1] - line[i][1]
                 d = math.hypot(dx, dy)
-                if d > amount + 1:
+                if d > 0:       # draw.io moves the end back along the last piece however short it is
                     line[i] = [line[i][0] + dx / d * amount, line[i][1] + dy / d * amount]
             tip_e, tip_s = tuple(line[-1]), tuple(line[0])
             eg = self._el(g, "g", transform="translate(-0.5,-0.5)" if round(sw) % 2 == 0 else None)
@@ -4113,9 +4607,10 @@ class _Page(object):
                             stroke_opacity=_n(so) if so < 1.0 else None,
                             stroke_dasharray=_sv_dash(st, sw), stroke_miterlimit=10)
             heads = self._el(eg, "g")
-            ce = _sv_head(None, heads, ea, ef, es, sw, tip_e, unit(line[-1], line[-2]), stroke, False,
-                          _colour(st.get("fillColor"), None))
+            # draw.io paints the start marker before the end marker
             cs = _sv_head(None, heads, sa, sf, ss, sw, tip_s, unit(line[0], line[1]), stroke, True,
+                          _colour(st.get("fillColor"), None))
+            ce = _sv_head(None, heads, ea, ef, es, sw, tip_e, unit(line[-1], line[-2]), stroke, False,
                           _colour(st.get("fillColor"), None))
             for hd in heads.iter():
                 bb = _el_box(hd)

@@ -2,9 +2,15 @@
 
 ``corpus/drawio/refs/<name>.drawio`` is a model; ``<name>.ref.svg`` is what the draw.io desktop app
 exported for it (``tools/gen_corpus_drawio_refs.py``). Neither was written by ``drawio_svg``. Each
-case renders the model here and compares the two as geometry: every painted primitive of the export
-(path, rect, ellipse, polygon; text left out) must have a primitive of ours with the same outline
-box, fill, stroke, stroke width, dash and opacities, and the other way round.
+case renders the model here and compares the two as drawings: every painted primitive of the export
+(path, rect, ellipse, polygon, polyline) must have one of ours whose OUTLINE, sampled every quarter
+pixel, lies within OUTLINE_TOL of it both ways (so a triangle is not a rectangle and a rounded corner
+is not a square one, whatever element draws it), with the same fill, stroke, stroke width, dash and
+opacities, and in the same painting order. Text is compared on its own, from plain-text labels:
+string, anchor, size, colour and position.
+
+Allowances are named: a case lists the exact reference primitives it knows we draw differently, by
+index and reason; anything else unmatched fails.
 """
 
 from __future__ import annotations
@@ -19,19 +25,22 @@ from excalicore import drawio_svg
 
 REFS = Path(__file__).resolve().parents[2] / "corpus" / "drawio" / "refs"
 NS = "{http://www.w3.org/2000/svg}"
-TOL = 0.06          # px: draw.io rounds to 2 decimals, we to 2
+OUTLINE_TOL = 0.3        # px between sampled outlines (draw.io rounds to 2 decimals)
+STEP = 0.25              # px between outline samples
+TEXT_TOL = 2.5           # px: a browser places a baseline within a pixel or two of ours
 
 
 # --- reading an SVG as a list of painted primitives -------------------------------------------
 
 
-def _mat(tf: str | None):
-    m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]          # a b c d e f
+def _compose(a, b):
+    return [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+            a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
 
-    def mul(a, b):
-        return [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
-                a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
-                a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+
+def _mat(tf: str | None):
+    m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     for name, args in re.findall(r"(\w+)\s*\(([^)]*)\)", tf or ""):
         v = [float(t) for t in re.split(r"[\s,]+", args.strip()) if t]
         if name == "translate":
@@ -47,55 +56,143 @@ def _mat(tf: str | None):
             t = v
         else:
             continue
-        m = mul(m, t)
+        m = _compose(m, t)
     return m
 
 
-def _compose(a, b):
-    return [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
-            a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
-            a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+def _apply(m, p):
+    return (m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5])
 
 
-def _apply(m, x, y):
-    return (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+def _densify(pts, closed):
+    """Points every STEP along the polyline."""
+    out = []
+    seq = list(pts) + ([pts[0]] if closed and pts else [])
+    for p, q in zip(seq, seq[1:]):
+        d = math.hypot(q[0] - p[0], q[1] - p[1])
+        n = max(1, int(math.ceil(d / STEP)))
+        for i in range(n):
+            t = i / n
+            out.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
+    if seq:
+        out.append(seq[-1])
+    return out
 
 
-def _path_points(d: str):
-    """Every coordinate pair of an absolute path (control points too), arcs by their ends."""
-    pts, cmd, nums = [], None, []
+def _arc_points(p0, rx, ry, rot, large, sweep, p1):
+    """SVG elliptical arc endpoint form to a polyline (the radii corrected as the spec demands)."""
+    x1, y1 = p0
+    x2, y2 = p1
+    rx, ry = abs(rx), abs(ry)
+    if rx == 0 or ry == 0 or (x1 == x2 and y1 == y2):
+        return [p0, p1]
+    phi = math.radians(rot)
+    cp, sp = math.cos(phi), math.sin(phi)
+    dx, dy = (x1 - x2) / 2.0, (y1 - y2) / 2.0
+    x1p, y1p = cp * dx + sp * dy, -sp * dx + cp * dy
+    lam = (x1p / rx) ** 2 + (y1p / ry) ** 2
+    if lam > 1:
+        rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+    num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p
+    den = rx * rx * y1p * y1p + ry * ry * x1p * x1p
+    co = math.sqrt(max(0.0, num / den)) if den else 0.0
+    if bool(large) == bool(sweep):
+        co = -co
+    cxp, cyp = co * rx * y1p / ry, -co * ry * x1p / rx
+    cx = cp * cxp - sp * cyp + (x1 + x2) / 2.0
+    cy = sp * cxp + cp * cyp + (y1 + y2) / 2.0
+    t1 = math.atan2((y1p - cyp) / ry, (x1p - cxp) / rx)
+    t2 = math.atan2((-y1p - cyp) / ry, (-x1p - cxp) / rx)
+    dt = t2 - t1
+    if sweep and dt < 0:
+        dt += 2 * math.pi
+    elif not sweep and dt > 0:
+        dt -= 2 * math.pi
+    n = max(8, int(abs(dt) * max(rx, ry) / 0.5))
+    return [(cx + rx * math.cos(t1 + dt * i / n) * cp - ry * math.sin(t1 + dt * i / n) * sp,
+             cy + rx * math.cos(t1 + dt * i / n) * sp + ry * math.sin(t1 + dt * i / n) * cp)
+            for i in range(n + 1)]
+
+
+_TOK = re.compile(r"([A-Za-z])|(-?\d*\.?\d+(?:[eE]-?\d+)?)")
+
+
+def _subpaths(d: str):
+    """[(points, closed)] of an absolute path, curves flattened."""
+    subs, cur, closed = [], [], False
+    cmd, nums, pos, start = None, [], (0.0, 0.0), (0.0, 0.0)
     need = {"M": 2, "L": 2, "Q": 4, "C": 6, "A": 7, "H": 1, "V": 1, "Z": 0}
-    cx = cy = 0.0
-    for tok in re.finditer(r"([A-Za-z])|(-?\d*\.?\d+(?:e-?\d+)?)", d):
-        if tok.group(1):
-            cmd, nums = tok.group(1), []
-            continue
-        nums.append(float(tok.group(2)))
-        n = need.get(cmd.upper(), 0)
+
+    def end():
+        nonlocal cur, closed
+        if len(cur) >= 2:
+            subs.append((cur, closed))
+        cur, closed = [], False
+
+    def run():
+        nonlocal pos, start, cur
+        n = need[cmd]
         while n and len(nums) >= n:
-            a, nums = nums[:n], nums[n:]
-            if cmd == "H":
-                cx = a[0]
+            a, nums[:] = nums[:n], nums[n:]
+            if cmd == "M":
+                end()
+                pos = start = (a[0], a[1])
+                cur = [pos]
+            elif cmd == "L":
+                pos = (a[0], a[1])
+                cur.append(pos)
+            elif cmd == "H":
+                pos = (a[0], pos[1])
+                cur.append(pos)
             elif cmd == "V":
-                cy = a[0]
+                pos = (pos[0], a[0])
+                cur.append(pos)
+            elif cmd == "Q":
+                p0, c1, p1 = pos, (a[0], a[1]), (a[2], a[3])
+                for i in range(1, 25):
+                    t = i / 24.0
+                    cur.append(((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * c1[0] + t * t * p1[0],
+                                (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * c1[1] + t * t * p1[1]))
+                pos = p1
+            elif cmd == "C":
+                p0, c1, c2, p1 = pos, (a[0], a[1]), (a[2], a[3]), (a[4], a[5])
+                for i in range(1, 25):
+                    t = i / 24.0
+                    u = 1 - t
+                    cur.append((u ** 3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * p1[0],
+                                u ** 3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * p1[1]))
+                pos = p1
             elif cmd == "A":
-                cx, cy = a[5], a[6]
-                pts.append((cx, cy))
-            else:
-                for i in range(0, n - 1, 2):
-                    pts.append((a[i], a[i + 1]))
-                cx, cy = a[-2], a[-1]
-    return pts
+                p1 = (a[5], a[6])
+                cur.extend(_arc_points(pos, a[0], a[1], a[2], a[3], a[4], p1)[1:])
+                pos = p1
+    for t in _TOK.finditer(d):
+        if t.group(1):
+            c = t.group(1)
+            assert c.upper() == c, "relative path commands are not used: " + c
+            if cmd:
+                run()
+            cmd, nums = c, []
+            if c == "Z":
+                closed = True
+                pos = start
+                end()
+                cur = [pos]                # a following drawing command continues from the start
+            continue
+        nums.append(float(t.group(2)))
+        run()
+    end()
+    return subs
 
 
 _CSS_RGBA = re.compile(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)")
 _NAMED = {"red": "#ff0000", "blue": "#0000ff", "white": "#ffffff", "black": "#000000"}
 
 
-def _paint(v: str | None):
-    """(rgb hex, alpha) of a fill or stroke attribute, whatever notation it uses."""
+def _paint(v: str | None, default: str):
+    """(rgb hex lower case, alpha) of a fill or stroke attribute, whatever notation it uses."""
     if v is None:
-        return ("#000000", 1.0)         # SVG's default fill
+        v = default
     v = v.strip().lower()
     if v in ("none", "transparent"):
         return ("none", 1.0)
@@ -112,12 +209,22 @@ def _paint(v: str | None):
     return (v, 1.0)
 
 
+class Prim:
+    def __init__(self, pts, attrs, tag):
+        self.pts, self.attrs, self.tag = pts, attrs, tag
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self.box = (min(xs), min(ys), max(xs), max(ys))
+
+    def label(self):
+        return f"{self.tag} box={tuple(round(v, 1) for v in self.box)} {self.attrs}"
+
+
 def primitives(svg_text: str):
-    """[(kind, (x0, y0, x1, y1), attrs)] for every painted primitive, in document order."""
+    """Every painted primitive in document order, as sampled outlines with their paint."""
     root = ET.fromstring(svg_text)
     out = []
 
-    def walk(el, m, depth, op=1.0):
+    def walk(el, m, depth, op):
         tag = el.tag.replace(NS, "")
         if tag in ("text", "switch", "foreignObject", "defs", "style", "title", "desc"):
             return
@@ -129,48 +236,57 @@ def primitives(svg_text: str):
         for ch in el:
             walk(ch, m, depth + 1, op)
 
-    def prim(el, tag, m, depth, op=1.0):
-        fp = _paint(el.get("fill"))
-        sp = _paint(el.get("stroke", "none"))
-        own = float(el.get("opacity", 1)) if False else 1.0
+    def prim(el, tag, m, depth, op):
+        fp = _paint(el.get("fill"), "#000000")
+        sp = _paint(el.get("stroke"), "none")
         fo = float(el.get("fill-opacity", 1)) * fp[1] * op
         so = float(el.get("stroke-opacity", 1)) * sp[1] * op
-        fill = fp[0]
-        stroke = sp[0]
+        fill, stroke = fp[0], sp[0]
         if fill == "none" and stroke == "none":
             return                                  # an invisible hit area
-        if depth == 1 and tag == "rect" and el.get("fill", "").lower() == "#ffffff" and stroke == "none":
+        if depth == 1 and tag == "rect" and (el.get("fill") or "").lower() == "#ffffff" and stroke == "none":
             return                                  # our page background
+        subs = []
         if tag == "rect":
             x, y = float(el.get("x", 0)), float(el.get("y", 0))
             w, h = float(el.get("width", 0)), float(el.get("height", 0))
-            pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+            rx = float(el.get("rx", el.get("ry", 0)) or 0)
+            ry = float(el.get("ry", el.get("rx", 0)) or 0)
+            if rx or ry:
+                rx, ry = min(rx, w / 2), min(ry, h / 2)
+                d = (f"M{x + rx},{y}L{x + w - rx},{y}A{rx},{ry} 0 0 1 {x + w},{y + ry}L{x + w},{y + h - ry}"
+                     f"A{rx},{ry} 0 0 1 {x + w - rx},{y + h}L{x + rx},{y + h}A{rx},{ry} 0 0 1 {x},{y + h - ry}"
+                     f"L{x},{y + ry}A{rx},{ry} 0 0 1 {x + rx},{y}Z")
+                subs = _subpaths(d)
+            else:
+                subs = [([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], True)]
         elif tag == "ellipse":
             cx, cy = float(el.get("cx", 0)), float(el.get("cy", 0))
             rx, ry = float(el.get("rx", 0)), float(el.get("ry", 0))
-            pts = [(cx - rx, cy - ry), (cx + rx, cy + ry)]
+            n = max(32, int(2 * math.pi * max(rx, ry) / STEP))
+            subs = [([(cx + rx * math.cos(2 * math.pi * i / n), cy + ry * math.sin(2 * math.pi * i / n))
+                      for i in range(n)], True)]
         elif tag in ("polygon", "polyline"):
             v = [float(t) for t in re.split(r"[\s,]+", el.get("points", "").strip()) if t]
-            pts = list(zip(v[0::2], v[1::2]))
+            subs = [(list(zip(v[0::2], v[1::2])), tag == "polygon")]
         elif tag == "line":
-            pts = [(float(el.get(k, 0)), float(el.get(j, 0))) for k, j in (("x1", "y1"), ("x2", "y2"))]
+            subs = [([(float(el.get("x1", 0)), float(el.get("y1", 0))),
+                      (float(el.get("x2", 0)), float(el.get("y2", 0)))], False)]
         else:
-            pts = _path_points(el.get("d", ""))
+            subs = _subpaths(el.get("d", ""))
+        pts = []
+        for sub, closed in subs:
+            pts.extend(_densify([_apply(m, p) for p in sub], closed))
         if not pts:
             return
-        if tag == "ellipse" and abs(m[1]) < 1e-9 and abs(m[2]) < 1e-9:
-            pts = [_apply(m, *p) for p in pts]
-        else:
-            pts = [_apply(m, *p) for p in pts]
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         sw = float(el.get("stroke-width", 1)) if stroke != "none" else 0.0
         dash = tuple(round(float(t), 2) for t in re.split(r"[\s,]+", el.get("stroke-dasharray", "").strip()) if t)
-        out.append(("shape", (min(xs), min(ys), max(xs), max(ys)), {
+        out.append(Prim(pts, {
             "fill": fill, "fo": round(fo, 2) if fill != "none" else 1.0,
             "stroke": stroke, "so": round(so, 2) if stroke != "none" else 1.0,
             "sw": round(sw, 2), "dash": dash if stroke != "none" else (),
-        }))
-    walk(root, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0)
+        }, tag))
+    walk(root, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, 1.0)
     return _join_fill_and_outline(out)
 
 
@@ -180,61 +296,181 @@ def _join_fill_and_outline(prims):
     out = []
     for p in prims:
         q = out[-1] if out else None
-        if (q is not None and q[1] == p[1] and q[2]["stroke"] == "none" and q[2]["fill"] != "none"
-                and p[2]["fill"] == "none" and p[2]["stroke"] != "none"):
-            out[-1] = (q[0], q[1], dict(p[2], fill=q[2]["fill"], fo=q[2]["fo"]))
+        if (q is not None and q.attrs["stroke"] == "none" and q.attrs["fill"] != "none"
+                and p.attrs["fill"] == "none" and p.attrs["stroke"] != "none"
+                and all(abs(a - b) < 0.01 for a, b in zip(q.box, p.box))
+                and _outline_distance(q.pts, p.pts) <= OUTLINE_TOL):
+            j = Prim(q.pts, dict(p.attrs, fill=q.attrs["fill"], fo=q.attrs["fo"]), q.tag)
+            out[-1] = j
         else:
             out.append(p)
     return out
 
 
-def _same(a, b) -> bool:
-    if a[2] != b[2]:
-        return False
-    return all(abs(p - q) <= TOL for p, q in zip(a[1], b[1]))
-
-
-def _anchor(prims):
+def _anchor(prims, origin=None):
     """Move the drawing so its top left ink corner is the origin: the two exports differ in margin."""
     if not prims:
-        return prims
-    x0 = min(p[1][0] for p in prims)
-    y0 = min(p[1][1] for p in prims)
-    return [(k, (b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0), a) for k, b, a in prims]
+        return prims, (0.0, 0.0)
+    x0 = min(p.box[0] for p in prims) if origin is None else origin[0]
+    y0 = min(p.box[1] for p in prims) if origin is None else origin[1]
+    return [Prim([(a - x0, b - y0) for a, b in p.pts], p.attrs, p.tag) for p in prims], (x0, y0)
 
 
-def unmatched(want, got):
-    """Primitives of `want` with no equal one in `got` (each used once)."""
-    pool = list(got)
-    missing = []
-    for w in want:
-        for i, g in enumerate(pool):
-            if _same(w, g):
-                del pool[i]
+def _grid(pts, cell):
+    g = {}
+    for p in pts:
+        g.setdefault((int(p[0] // cell), int(p[1] // cell)), []).append(p)
+    return g
+
+
+def _near(g, p, cell, tol):
+    cx, cy = int(p[0] // cell), int(p[1] // cell)
+    for i in (-1, 0, 1):
+        for j in (-1, 0, 1):
+            for q in g.get((cx + i, cy + j), ()):
+                if (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 <= tol * tol:
+                    return True
+    return False
+
+
+def _outline_distance(a, b) -> float:
+    """OUTLINE_TOL if every sample of each lies within it of the other, else something larger."""
+    ga, gb = _grid(a, 1.0), _grid(b, 1.0)
+    for p in a:
+        if not _near(gb, p, 1.0, OUTLINE_TOL):
+            return OUTLINE_TOL + 1
+    for p in b:
+        if not _near(ga, p, 1.0, OUTLINE_TOL):
+            return OUTLINE_TOL + 1
+    return 0.0
+
+
+def same_primitive(a: Prim, b: Prim) -> bool:
+    if a.attrs != b.attrs:
+        return False
+    if any(abs(p - q) > OUTLINE_TOL + 0.2 for p, q in zip(a.box, b.box)):
+        return False
+    return _outline_distance(a.pts, b.pts) == 0.0
+
+
+def match(want, got):
+    """(missing, extra, order_ok): the primitives of `want` that have no equal in `got` (each used once),
+    the primitives of `got` left over, and whether the matched ones keep their painting order."""
+    used, missing, hits = set(), [], []
+    for i, w in enumerate(want):
+        for j, g in enumerate(got):
+            if j not in used and same_primitive(w, g):
+                used.add(j)
+                hits.append(j)
                 break
         else:
-            missing.append(w)
-    return missing
+            missing.append(i)
+    extra = [j for j in range(len(got)) if j not in used]
+    return missing, extra, hits == sorted(hits)
+
+
+# --- text ---------------------------------------------------------------------------------------
+
+
+def texts(svg_text: str):
+    """[(string, x, y, anchor, size, fill, fill-opacity)] of every <text> element, document order,
+    with the inheritable attributes resolved from ancestors. Positions in page coordinates."""
+    root = ET.fromstring(svg_text)
+    out = []
+
+    def walk(el, m, inh):
+        tag = el.tag.replace(NS, "")
+        if tag in ("switch", "foreignObject", "defs", "style"):
+            return
+        m = _compose(m, _mat(el.get("transform")))
+        inh = dict(inh)
+        for k in ("fill", "font-size", "text-anchor", "fill-opacity", "font-weight"):
+            if el.get(k) is not None:
+                inh[k] = el.get(k)
+        if tag == "text":
+            s = "".join(el.itertext()).strip()
+            if s:
+                x, y = _apply(m, (float(el.get("x", 0)), float(el.get("y", 0))))
+                fill, fa = _paint(inh.get("fill"), "#000000")
+                out.append((s, x, y, inh.get("text-anchor", "start"),
+                            float(re.sub(r"[a-z]+$", "", inh.get("font-size", "16"))), fill,
+                            round(float(inh.get("fill-opacity", 1)) * fa, 2)))
+            return
+        for ch in el:
+            walk(ch, m, inh)
+    walk(root, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], {})
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------
 
 
+def _read(name):
+    model = ET.fromstring((REFS / f"{name}.drawio").read_text(encoding="utf-8"))
+    ours_svg = drawio_svg.render(model, margin=0).decode("utf-8")
+    ref_svg = (REFS / f"{name}.ref.svg").read_text(encoding="utf-8")
+    return ours_svg, ref_svg
+
+
 class TestAgainstDrawIo(unittest.TestCase):
-    def check(self, name: str, allow_missing: int = 0, allow_extra: int = 0) -> None:
-        model = ET.fromstring((REFS / f"{name}.drawio").read_text(encoding="utf-8"))
-        ours = _anchor(primitives(drawio_svg.render(model, margin=0).decode("utf-8")))
-        ref = _anchor(primitives((REFS / f"{name}.ref.svg").read_text(encoding="utf-8")))
-        self.assertGreater(len(ref), 0)
-        missing = unmatched(ref, ours)       # draw.io draws it, we do not (or elsewhere)
-        extra = unmatched(ours, ref)         # we draw it, draw.io does not
-        self.assertLessEqual(len(missing), allow_missing, f"{name}: draw.io draws, we do not: {missing[:4]}")
-        self.assertLessEqual(len(extra), allow_extra, f"{name}: we draw, draw.io does not: {extra[:4]}")
+    def check(self, name: str, known_missing=None, known_extra=None, ordered=True) -> None:
+        """known_missing / known_extra: {index: reason} of primitives we are known to draw differently
+        (index into the export's / our list); every other one must match."""
+        ours_svg, ref_svg = _read(name)
+        o = primitives(ours_svg)
+        r = primitives(ref_svg)
+        ox, oy = (min(p.box[0] for p in o), min(p.box[1] for p in o))
+        rx, ry = (min(p.box[0] for p in r), min(p.box[1] for p in r))
+        o, _ = _anchor(o)
+        r, _ = _anchor(r)
+        self.assertGreater(len(r), 0)
+        missing, extra, order_ok = match(r, o)
+        km, ke = known_missing or {}, known_extra or {}
+        unexpected = [r[i].label() for i in missing if i not in km]
+        self.assertEqual(unexpected, [], f"{name}: draw.io draws these, we do not")
+        stale = [i for i in km if i not in missing]
+        self.assertEqual(stale, [], f"{name}: allowance for primitives that now match")
+        unexpected = [o[j].label() for j in extra if j not in ke]
+        self.assertEqual(unexpected, [], f"{name}: we draw these, draw.io does not")
+        if ordered and not (km or ke):
+            self.assertTrue(order_ok, f"{name}: painting order differs from draw.io's")
+
+    def check_text(self, name: str) -> None:
+        ours_svg, ref_svg = _read(name)
+        o, r = texts(ours_svg), texts(ref_svg)
+        # both exports are anchored by the drawing, so compare after moving by the primitives' corner
+        po, _ = _anchor(primitives(ours_svg))
+        pr, _ = _anchor(primitives(ref_svg))
+        ox = min(p.box[0] for p in primitives(ours_svg))
+        oy = min(p.box[1] for p in primitives(ours_svg))
+        rx = min(p.box[0] for p in primitives(ref_svg))
+        ry = min(p.box[1] for p in primitives(ref_svg))
+        self.assertGreater(len(r), 0)
+        self.assertEqual([t[0] for t in o], [t[0] for t in r], f"{name}: the label strings")
+        for a, b in zip(o, r):
+            where = f"{name}: {a[0]!r}"
+            self.assertLessEqual(abs((a[1] - ox) - (b[1] - rx)), TEXT_TOL, where + " x")
+            self.assertLessEqual(abs((a[2] - oy) - (b[2] - ry)), TEXT_TOL, where + " y")
+            self.assertEqual(a[3], b[3], where + " anchor")
+            self.assertAlmostEqual(a[4], b[4], delta=0.6, msg=where + " size")
+            self.assertEqual(a[5], b[5], where + " colour")
+            self.assertAlmostEqual(a[6], b[6], places=2, msg=where + " alpha")
 
     def test_every_reference_is_covered(self) -> None:
         names = {p.name[:-len(".ref.svg")] for p in REFS.glob("*.ref.svg")}
         self.assertGreaterEqual(len(names), 16)
         self.assertEqual(names, {p.stem for p in REFS.glob("*.drawio")})
+
+    def test_the_comparator_tells_a_triangle_from_a_rectangle(self) -> None:
+        tri = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M 0 0 L 80 30 L 0 60 Z" fill="#fff" stroke="#000"/></svg>'
+        rect = '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="80" height="60" fill="#fff" stroke="#000"/></svg>'
+        poly = '<svg xmlns="http://www.w3.org/2000/svg"><polygon points="0,0 80,30 0,60" fill="#fff" stroke="#000"/></svg>'
+        a, b, c = primitives(tri), primitives(rect), primitives(poly)
+        self.assertFalse(same_primitive(a[0], b[0]))
+        self.assertTrue(same_primitive(a[0], c[0]))
+        rounded = ('<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="80" height="60" rx="10" '
+                   'fill="#fff" stroke="#000"/></svg>')
+        self.assertFalse(same_primitive(b[0], primitives(rounded)[0]))
 
     def test_triangles_in_every_direction_and_flip(self) -> None:
         self.check("triangles")
@@ -264,12 +500,16 @@ class TestAgainstDrawIo(unittest.TestCase):
         self.check("bpmn-pool")
 
     def test_c4(self) -> None:
-        # draw.io fills the browser and device frames as one piece and we paint them in strips
-        # (header, body, bezel), so these pieces are compared by count, not one to one
-        self.check("c4", allow_missing=3, allow_extra=24)
+        self.check("c4")
+
+    def test_c4_paints(self) -> None:
+        self.check("c4-paints")
 
     def test_connector_routers(self) -> None:
         self.check("routers")
+
+    def test_perimeters(self) -> None:
+        self.check("perimeters")
 
     def test_line_hops(self) -> None:
         self.check("hops")
@@ -280,13 +520,34 @@ class TestAgainstDrawIo(unittest.TestCase):
     def test_ports_turn_with_their_parent(self) -> None:
         self.check("ports")
 
+    def test_port_terminals(self) -> None:
+        self.check("port-terminals")
+
     def test_collapsed_container_ends(self) -> None:
         self.check("collapsed")
 
+    def test_hidden_terminals(self) -> None:
+        self.check("hidden")
+
     def test_every_registered_marker(self) -> None:
-        # draw.io draws the half circle of two markers with a curve, we with an arc: same ink,
-        # different outline box for a path reader that takes arcs by their ends
-        self.check("markers", allow_missing=4, allow_extra=4)
+        self.check("markers")
+
+    def test_marker_fill_and_stroke_opacity(self) -> None:
+        self.check("marker-opacity")
+
+    def test_text_and_swimlane_alpha(self) -> None:
+        self.check("alpha-text")
+        self.check_text("alpha-text")
+
+    def test_rounded_triangles_and_swimlane_arcs(self) -> None:
+        self.check("rounded-polygons")
+
+    def test_labels(self) -> None:
+        # the white box behind an edge label is sized from a browser's text metrics (28 x 14 for "Edge")
+        # where we measure 27.6 x 13.2: same place, same paint, sub-pixel different size
+        bg = {51: "label background sized by browser text metrics"}
+        self.check("labels", known_missing=bg, known_extra=bg)
+        self.check_text("labels")
 
 
 if __name__ == "__main__":
