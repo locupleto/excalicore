@@ -435,6 +435,46 @@ def cases() -> dict[str, str]:
         hx.append(e("edgeStyle=none;html=1;endArrow=none;", f"hx{k}", f"ht{k}"))
     c["hexagons"] = model(hx)
 
+    # --- the legacy mxgraph.bpmn.shape: every background, outline and symbol it registers -----------------------
+    bs = []
+    k = 0
+    outlines = ["none", "standard", "eventInt", "eventNonint", "catching", "boundInt", "boundNonint", "throwing", "end"]
+    symbols = ["general", "message", "timer", "escalation", "conditional", "link", "error", "cancel", "compensation",
+               "signal", "multiple", "parallelMultiple", "terminate", "exclusiveGw", "parallelGw", "complexGw", "star"]
+    for bg in ("none", "gateway"):
+        for o in outlines:
+            bs.append(v(f"shape=mxgraph.bpmn.shape;background={bg};outline={o};symbol=message;fillColor=#dae8fc;strokeColor=#6c8ebf;",
+                        20 + (k % 9) * 90, 20 + (k // 9) * 90, 70, 70)); k += 1
+        for sy in symbols:
+            for o in ("standard", "throwing"):
+                bs.append(v(f"shape=mxgraph.bpmn.shape;background={bg};outline={o};symbol={sy};fillColor=#d5e8d4;strokeColor=#82b366;",
+                            20 + (k % 9) * 90, 20 + (k // 9) * 90, 70, 70)); k += 1
+    bs.append(v("shape=mxgraph.bpmn.shape;background=gateway;outline=none;symbol=general;", 20 + (k % 9) * 90, 20 + (k // 9) * 90, 100, 60))
+    c["bpmn-shape"] = model(bs)
+
+    # --- opacityGroup across painters and connectors ---------------------------------------------------------
+    og = []
+    k = 0
+    for st in ["shape=mxgraph.bpmn.task2;taskMarker=user;", "shape=mxgraph.bpmn.event;outline=throwing;symbol=message;",
+               "shape=mxgraph.bpmn.shape;outline=end;symbol=signal;", "shape=mxgraph.bpmn.gateway2;gwType=exclusive;",
+               "shape=mxgraph.bpmn.data2;", "shape=mxgraph.bpmn.task;taskMarker=service;", "shape=datastore;",
+               "shape=mxgraph.archimate3.application;appType=comp;"]:
+        for extra in ("opacity=50;", "opacity=50;opacityGroup=1;"):
+            x, y = 20 + (k % 4) * 180, 20 + (k // 4) * 110
+            og.append(v("fillColor=#0000ff;strokeColor=#ff0000;strokeWidth=3;" + st + extra, x, y, 100, 70))
+            og.append(v("rounded=0;fillColor=#00cc00;strokeColor=none;", x + 60, y + 25, 70, 30))
+            k += 1
+    for extra in ("opacity=50;", "opacity=50;opacityGroup=1;", "opacity=50;opacityGroup=1;endArrow=block;startArrow=open;"):
+        y = 20 + (k // 4 + 1) * 110 + (len(og) % 7) * 0
+        og.append(e("strokeWidth=6;strokeColor=#ff0000;endArrow=classic;endSize=12;" + extra, sp=(20, y), tp=(220, y)))
+        og.append(e("strokeWidth=6;strokeColor=#0000ff;endArrow=classic;endSize=12;" + extra, sp=(120, y - 40), tp=(120, y + 40)))
+        k += 4
+    c["opacity-group"] = model(og)
+
+    # --- html=0 with whiteSpace=wrap: draw.io wraps it (its Graph treats whiteSpace=wrap as a reason for a
+    # browser-laid-out label), the export keeps the label in a foreignObject ---------------------------------
+    c["wrap-plain"] = model([v("html=0;whiteSpace=wrap;rounded=0;", 20, 20, 100, 60, "Alpha Bravo Charlie")])
+
     # --- draw.io's named styles: what a bare `text;`, `label;`, `line;` ... adds ----------------------------
     c["named-styles"] = model([
         v("text;html=0;", 20, 20, 120, 40, "Text style"),
@@ -446,15 +486,34 @@ def cases() -> dict[str, str]:
         v("label;html=0;rounded=0;fillColor=#dae8fc;", 340, 100, 160, 50, "Plain label"),
     ])
 
+    # --- captions outside a shape: the shape's own label bounds are for centred labels only -------------------
+    cap = []
+    for k, st in enumerate(["", "shape=cylinder3;boundedLbl=1;size=15;", "shape=mxgraph.c4.person2;", "shape=mxgraph.c4.person;",
+                            "swimlane;startSize=24;", "shape=mxgraph.c4.mobileDeviceContainer;boundedLbl=1;",
+                            "shape=doubleEllipse;", "swimlane;startSize=24;horizontal=0;"]):
+        for j, pos in enumerate(["verticalLabelPosition=bottom;verticalAlign=top;", "labelPosition=right;align=left;",
+                                 "labelPosition=left;align=right;", ""]):
+            if "horizontal=0" in st and "verticalLabelPosition" in pos:
+                continue      # a turned header's label below the box: not modelled
+            cap.append(v("html=0;rounded=0;" + st + pos, 20 + j * 260, 20 + k * 130, 100, 60, "Caption"))
+    c["captions"] = model(cap)
+
     # --- overflow=hidden: where draw.io clips ------------------------------------------------------------
     ovf = []
     for k, (st, w, h) in enumerate([("", 100, 30), ("spacing=10;", 100, 40), ("spacingLeft=10;align=left;", 100, 30),
                                     ("verticalAlign=top;spacingTop=6;spacing=0;", 100, 30), ("align=right;spacingRight=8;", 100, 30),
                                     ("verticalAlign=bottom;spacingBottom=6;", 100, 30), ("labelPosition=right;align=left;", 60, 30),
                                     ("swimlane;startSize=20;", 100, 60), ("rotation=90;", 100, 30), ("labelWidth=40;", 100, 30),
-                                    ("verticalLabelPosition=bottom;verticalAlign=top;", 100, 30), ("overflow=visible;", 100, 30)]):
+                                    ("verticalLabelPosition=bottom;verticalAlign=top;", 100, 30), ("overflow=visible;", 100, 30),
+                                    ("labelPosition=right;align=right;spacing=10;", 100, 40),
+                                    ("verticalLabelPosition=bottom;verticalAlign=top;spacing=8;spacingTop=3;", 100, 30),
+                                    ("labelPosition=left;align=left;spacingLeft=6;spacingRight=4;", 80, 30),
+                                    ("labelWidth=40;spacing=6;", 100, 30), ("labelPosition=right;align=left;spacingLeft=8;", 60, 30),
+                                    ("verticalLabelPosition=top;verticalAlign=bottom;spacingBottom=5;", 100, 30),
+                                    ("shape=cylinder3;boundedLbl=1;size=15;spacing=6;", 100, 60),
+                                    ("shape=mxgraph.c4.person2;spacingTop=4;", 100, 60)]):
         st = st if "overflow" in st else "overflow=hidden;" + st
-        ovf.append(v("html=0;rounded=0;" + st, 20 + (k % 4) * 240, 20 + (k // 4) * 140, w, h,
+        ovf.append(v("html=0;rounded=0;" + st, 20 + (k % 4) * 300, 20 + (k // 4) * 160, w, h,
                      "one&#xa;two&#xa;three&#xa;four&#xa;a long long long label here"))
     c["overflow"] = model(ovf)
 
@@ -484,13 +543,19 @@ def drawio_version() -> str:
         return "unknown"
 
 
-def export(src: Path, dst: Path) -> None:
+RAW = ("wrap-plain",)       # exports kept with their <switch> (draw.io lays these labels out in a browser)
+
+
+def export(src: Path, dst: Path, raw: bool = False) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "out.svg"
         subprocess.run([DRAWIO, "-x", "-f", "svg", "-b", "0", "-o", str(out), str(src)],
                        check=True, capture_output=True, timeout=120)
         svg = out.read_text(encoding="utf-8")
-    svg = re.sub(r"<switch>.*?</switch>", "", svg, flags=re.S)       # the text fallbacks
+    if raw:
+        svg = re.sub(r"<image [^>]*/>", "", svg)          # the bitmap fallback of the text
+    else:
+        svg = re.sub(r"<switch>.*?</switch>", "", svg, flags=re.S)       # the text fallbacks
     svg = re.sub(r"<g><g></g></g>|<g></g>", "", svg)
     svg = re.sub(r" content=\"[^\"]*\"", "", svg, count=1)
     svg = re.sub(r'id="ge-svg-[^"]*"', 'id="ge-svg"', svg)        # a random id: keep the files stable
@@ -505,7 +570,7 @@ def main() -> int:
     for name, xml in cases().items():
         src = OUT / f"{name}.drawio"
         src.write_text(xml, encoding="utf-8")
-        export(src, OUT / f"{name}.ref.svg")
+        export(src, OUT / f"{name}.ref.svg", raw=name in RAW)
         print(name)
     (OUT / "VERSION").write_text(f"draw.io {drawio_version()}\n", encoding="utf-8")
     return 0

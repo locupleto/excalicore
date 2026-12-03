@@ -2202,10 +2202,14 @@ def _svg_tables():
         _SVG_TABLES = json.loads(zlib.decompress(base64.b64decode("".join(_SVG_PACKED))).decode("utf-8"))
         # A throwing signal is filled with the stroke colour AND outlined in the fill colour; the
         # harvest recorded that outline as none.
-        for pid in _SVG_TABLES["L"]["es|signal|1"]["p"]:
-            rec = _SVG_TABLES["P"][pid]
-            if rec[0] == "path" and rec[1].get("fill") == "$S" and rec[1].get("stroke") == "none":
-                rec[1].update({"stroke": "$F", "stroke-miterlimit": "10"})
+        for key, layer in _SVG_TABLES["L"].items():
+            # (the error symbol is the one that really is filled without an outline)
+            if not key.startswith("es|") or not key.endswith("|1") or key == "es|error|1":
+                continue
+            for pid in layer["p"]:
+                rec = _SVG_TABLES["P"][pid]
+                if rec[0] == "path" and rec[1].get("fill") == "$S" and rec[1].get("stroke") == "none":
+                    rec[1].update({"stroke": "$F", "stroke-miterlimit": "10"})
     return _SVG_TABLES
 
 
@@ -2299,14 +2303,48 @@ def _svg_layer(out, g, key, box, p, shift, ctx, dash_ok=True, scale_sw=None):
     return True
 
 
+def _gw_symbol_points(sym, w, h):
+    """mxBpmnShape.symbols exclusiveGw / parallelGw / complexGw / star, as fractions of w and h."""
+    if sym == "exclusiveGw":
+        f = [(.105, 0), (.5, .38), (.895, 0), (1, .11), (.6172, .5), (1, .89), (.895, 1), (.5, .62),
+             (.105, 1), (0, .89), (.3808, .5), (0, .11)]
+    elif sym == "parallelGw":
+        f = [(.38, 0), (.62, 0), (.62, .38), (1, .38), (1, .62), (.62, .62), (.62, 1), (.38, 1),
+             (.38, .62), (0, .62), (0, .38), (.38, .38)]
+    elif sym == "complexGw":
+        f = [(0, .44), (.36, .44), (.1, .18), (.18, .1), (.44, .36), (.44, 0), (.56, 0), (.56, .36),
+             (.82, .1), (.9, .18), (.64, .44), (1, .44), (1, .56), (.64, .56), (.9, .82), (.82, .9),
+             (.56, .64), (.56, 1), (.44, 1), (.44, .64), (.18, .9), (.1, .82), (.36, .56), (0, .56)]
+    else:    # star: drawn in a box moved by (w/5, h/6) and scaled .6 x 2/3
+        return [(a * w * .6 + w / 5.0, b * h * 2 / 3.0 + h / 6.0) for a, b in (
+            (0, .25), (1 / 3., .25), (.5, 0), (2 / 3., .25), (1, .25), (5 / 6., .5), (1, .75), (2 / 3., .75),
+            (.5, 1), (1 / 3., .75), (0, .75), (1 / 6., .5))]
+    return [(a * w, b * h) for a, b in f]
+
+
 def _svg_event_layers(out, g, st, box, ctx, scale_sw=True, dash_ok=True):
     outline = st.get("outline", "none")
     if outline in _SVG_OUTLINES:
         _svg_layer(out, g, "eo|" + outline, box, 0, (0, 0), ctx, dash_ok, scale_sw)
     sym = st.get("symbol")
+    inv = 1 if outline in ("throwing", "end") else 0
     if sym in _SVG_SYMBOLS:
-        inv = 1 if outline in ("throwing", "end") else 0
         _svg_layer(out, g, "es|%s|%d" % (sym, inv), box, 0, (0, 0), ctx, dash_ok, scale_sw)
+    elif sym in ("exclusiveGw", "parallelGw", "complexGw", "star"):
+        x, y, w, h = box
+        if sym == "exclusiveGw":      # moved right by .12 w and .76 as wide
+            x, w = x + .12 * w, .76 * w
+        # the gateway marks are filled with the stroke colour and outlined in the fill colour (the
+        # other way round when the outline is throwing or end); the star is filled with the stroke colour
+        fill, stroke = (ctx.F, ctx.S) if inv else (ctx.S, ctx.F)
+        if sym == "star":
+            fill, stroke = ctx.S, ctx.S
+        pts = [(x + a, y + b) for a, b in _gw_symbol_points(sym, w, h)]
+        e = ET.SubElement(g, "path", {"d": "M " + " L ".join("%s %s" % (_fx(a), _fx(b)) for a, b in pts) + " Z",
+                                      "fill": fill, "stroke": stroke, "stroke-miterlimit": "10"})
+        if ctx.sw != 1 and scale_sw:
+            e.set("stroke-width", _fx(ctx.sw))
+        _svg_apply(e, ctx, dash_ok)
 
 
 _TEMPLATE_SHAPES = ("mxgraph.bpmn.task2", "mxgraph.bpmn.event", "mxgraph.bpmn.gateway2",
@@ -2359,8 +2397,22 @@ def _bpmn_shape(g, st, x, y, w, h):
         lk = (b0 + 4) if mk in ("send", "receive") else 0     # the send/receive marker leaves its translation set
         _svg_event_layers(out, g, st, (x + b0 + lk, y + b0 + lk, 20, 20), nctx, scale_sw=False, dash_ok=False)
         return True
-    if shape in ("mxgraph.bpmn.event", "mxgraph.bpmn.shape"):
+    if shape == "mxgraph.bpmn.event":
         _svg_event_layers(out, g, st, box, ctx)
+        return True
+    if shape == "mxgraph.bpmn.shape":
+        # mxBpmnShape: a background (none or the gateway diamond), then the outline and the symbol,
+        # which sit in the middle half of the box for a gateway
+        inner = box
+        if st.get("background") == "gateway":
+            e = ET.SubElement(g, "path", {"d": "M %s %s L %s %s L %s %s L %s %s Z" % tuple(
+                _fx(v) for v in (x + w / 2, y, x + w, y + h / 2, x + w / 2, y + h, x, y + h / 2)),
+                "fill": ctx.F, "stroke": ctx.S, "stroke-miterlimit": "10"})
+            if ctx.sw != 1:
+                e.set("stroke-width", _fx(ctx.sw))
+            _svg_apply(e, ctx)
+            inner = (x + w / 4.0, y + h / 4.0, w / 2.0, h / 2.0)
+        _svg_event_layers(out, g, st, inner, ctx)
         return True
     if shape == "mxgraph.bpmn.task":
         # the legacy task: a plain (never rounded) rectangle with a marker in its corner
@@ -2375,7 +2427,7 @@ def _bpmn_shape(g, st, x, y, w, h):
                        ctx, dash_ok=False)
         mk = st.get("taskMarker", "abstract")
         if mk in _SVG_MARKERS:
-            _svg_layer(out, g, "tm|" + mk, box, 0, (-0.5, -0.5), ctx, dash_ok=False)
+            _svg_layer(out, g, "tm|" + mk, box, 0, (-0.5, -0.5), ctx, dash_ok=False, scale_sw=True)
         return True
     if shape == "mxgraph.bpmn.gateway2":
         _svg_layer(out, g, "gd", box, 0, (0, 0), ctx)
@@ -3824,8 +3876,20 @@ class _Page(object):
         """The shape's painting. draw.io multiplies the overall ``opacity`` into every fill and every
         stroke (mxSvgCanvas2D); only ``opacityGroup=1`` composites the finished shape as one layer."""
         st = c.style
-        op = _f(st.get("opacity"), 100)
-        if op >= 100 or shape in ("archimate", "template") or st.get("opacityGroup") == "1":
+        st_op = st.get("opacity")
+        op = _f(st_op, 100)
+        if op >= 100:
+            return self._vertex_paint(g, c, x, y, w, h, shape)
+        if st.get("opacityGroup") == "1":
+            # one layer for the whole shape (every painter, the BPMN and ArchiMate ones included):
+            # the shapes inside paint at full opacity and the layer is dimmed
+            st["opacity"] = "100"
+            try:
+                self._vertex_paint(self._el(g, "g", opacity=_n(min(max(op, 0.0), 100.0) / 100.0)), c, x, y, w, h, shape)
+            finally:
+                st["opacity"] = st_op
+            return None
+        if shape in ("archimate", "template"):
             return self._vertex_paint(g, c, x, y, w, h, shape)
         tmp = self._el(g, "g")
         self._vertex_paint(tmp, c, x, y, w, h, shape)
@@ -3847,8 +3911,6 @@ class _Page(object):
         self._extend(x - grow, y - grow, w + 2 * grow, h + 2 * grow)    # the stroke is half outside
         sg = g
         op = _f(st.get("opacity"), 100)
-        if op < 100 and st.get("opacityGroup") == "1" and shape not in ("archimate", "template"):
-            sg = self._el(g, "g", opacity=_n(max(op, 0) / 100.0))
         fill_default = "none" if shape in ("text", "group", "line") else "#ffffff"
         a = self._paint(c, fill_default)
         if shape in ("text", "group") and "strokeColor" not in st:
@@ -4220,6 +4282,9 @@ class _Page(object):
             l = r = t = b = self._ring_margin(c, w, h)
         rx, ry, rw, rh = x, y, w, h
         lp, vlp = st.get("labelPosition", "center"), st.get("verticalLabelPosition", "middle")
+        centred = lp == "center" and vlp == "middle"
+        if not centred:        # mxCellRenderer.getLabelBounds: a shape's own label bounds only then
+            l = t = r = b = 0.0
         lw = _f(st.get("labelWidth"), None) if st.get("labelWidth") not in (None, "") else None
         # mxGraphView.updateVertexLabelOffset: where the label box starts, from labelPosition,
         # labelWidth and align
@@ -4246,9 +4311,9 @@ class _Page(object):
         if lw is not None:
             rect = (rect[0], rect[1], lw, rect[3])
         self._label_fixed_width = lw is not None
-        self._label_outside = (lp in ("left", "right") or lw is not None, vlp in ("top", "bottom"))
+        self._label_pos = (lp, vlp)
         rot = None
-        if shape == "swimlane":
+        if shape == "swimlane" and centred:
             if st.get("horizontal") == "0":
                 # draw.io lays a vertical-text label out in the box turned upright, then turns the
                 # result back (mxCellRenderer.getLabelBounds)
@@ -4305,7 +4370,9 @@ class _Page(object):
         align = st.get("align", "center")
         valign = st.get("verticalAlign", "middle")
         fixed = getattr(self, "_label_fixed_width", False)   # labelWidth: the box is the text's width
-        width = rw + 2 - (0 if fixed else 2 * s + sl + sr)
+        lp, vlp = getattr(self, "_label_pos", ("center", "middle"))
+        # rotateLabelBounds takes the spacing off the width only where the label is centred
+        width = rw + 2 - (2 * s + sl + sr if lp == "center" and not fixed else 0)
         if edge_width is not None:
             width = edge_width
         laid = self._lay(lines, width if wrap else None, align)
@@ -4319,7 +4386,7 @@ class _Page(object):
             left = rx + rw / 2.0 + (sl - sr) / 2.0 - bw / 2.0
         # mxSvgCanvas2D.plainText: a clipped label is centred or bottom-aligned by the smaller of its
         # height and the box's, so text taller than the box starts at the box's top edge
-        d_in = rh - 2 * s - sT - sB + (1 if valign == "bottom" else 0)
+        d_in = rh - (2 * s + sT + sB if vlp == "middle" else 0) + (1 if valign == "bottom" else 0)
         bh_v = min(bh, d_in) if st.get("overflow") == "hidden" and d_in > 0 and not c.edge else bh
         if valign == "top":
             top = ry + s + 5 + sT
@@ -4334,16 +4401,19 @@ class _Page(object):
         bd = _colour8(st.get("labelBorderColor"), None)
         clip = None
         if st.get("overflow") == "hidden" and not c.edge:
-            # what draw.io clips to: the label box inset by spacing (2 is the built-in), moved down 5
-            # for top and up 1 for bottom text; an outside or labelWidth box is 4 wider/higher
-            ex, ey = getattr(self, "_label_outside", (False, False))
-            kx = {"left": 0.0, "right": 1.0}.get(align, 0.5)
-            ky = {"top": 0.0, "bottom": 1.0}.get(valign, 0.5)
-            cx = rx + (s - 2) + sl - (4 * kx if ex else 0.0)
-            cw = rw - 2 * (s - 2) - sl - sr + (4 if ex else 0)
-            cy = ry + (s - 2) + sT - (4 * ky if ey else 0.0) + {"top": 5.0, "bottom": -1.0}.get(valign, 0.0)
-            chh = rh - 2 * (s - 2) - sT - sB + (4 if ey else 0)
-            clip = (cx, cy, max(cw, 0.0), max(chh, 0.0))
+            # mxCellRenderer.rotateLabelBounds, then mxSvgCanvas2D.plainText: the label bounds move to the
+            # alignment's anchor and by the spacing (getSpacing), lose the spacing on the axes whose
+            # label position is centred (not with labelWidth), and the clip is that box 2 px wider each side
+            mx_ = {"left": 0.0, "right": -1.0}.get(align, -0.5)
+            my_ = {"top": 0.0, "bottom": -1.0}.get(valign, -0.5)
+            spx = {"left": s + sl, "right": -(s + sr)}.get(align, (sl - sr) / 2.0)
+            spy = {"top": s + sT + 5, "bottom": -(s + sB) - 1}.get(valign, (sT - sB) / 2.0)
+            ax, ay = rx - mx_ * rw + spx, ry - my_ * rh + spy
+            wb = max(0.0, rw - (2 * s + sl + sr if lp == "center" and not fixed else 0.0))
+            hb = max(0.0, rh - (2 * s + sT + sB if vlp == "middle" else 0.0))
+            cx = ax - wb * {"left": 0.0, "right": 1.0}.get(align, 0.5)
+            cy = ay - hb * {"top": 0.0, "bottom": 1.0}.get(valign, 0.5)
+            clip = (cx - 2, cy - 2, wb + 4, hb + 4)
         self._emit(g, laid, left, top, bw, bh, bg, bd, c, clip)
 
     def _lay(self, lines, width, default_align):
@@ -4369,13 +4439,16 @@ class _Page(object):
             return
         if clip is not None:
             laid = self._clip_lines(laid, left, top, bw, clip)
-        self._extend(left, top, bw, bh)
         g = self._el(g, "g")
         bx, by, bwid, bhgt = left - 1, top, bw + 2, bh
         if clip is not None:
             x0, y0 = max(bx, clip[0]), max(by, clip[1])
             x1, y1 = min(bx + bwid, clip[0] + clip[2]), min(by + bhgt, clip[1] + clip[3])
             bx, by, bwid, bhgt = x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0)
+            if bwid > 0 and bhgt > 0:       # only what is visible counts towards the picture's size
+                self._extend(bx, by, bwid, bhgt)
+        else:
+            self._extend(left, top, bw, bh)
         for paint, kind in ((bg, "bg"), (bd, "bd")):
             if not paint or bwid <= 0 or bhgt <= 0:
                 continue
@@ -4417,7 +4490,10 @@ class _Page(object):
                     runs.pop(0 if front else -1)
                     continue
                 ch = r[0][0] if front else r[0][-1]
-                need -= _tw(ch, r[1], r[2])
+                cw = _tw(ch, r[1], r[2])
+                if cw > need + 0.01:        # a character only partly outside stays (draw.io shows its part)
+                    break
+                need -= cw
                 r[0] = r[0][1:] if front else r[0][:-1]
         return [tuple(r) for r in runs if r[0]]
 
@@ -4726,6 +4802,10 @@ class _Page(object):
         # colour's own alpha only touch the stroke. Each primitive carries its own, so no group
         # opacity (which would also darken where the line and its head overlap).
         op = min(max(_f(st.get("opacity"), 100), 0.0), 100.0) / 100.0
+        if st.get("opacityGroup") == "1" and op < 1.0:
+            # opacityGroup=1: line and heads are one layer, dimmed as a whole
+            g = self._el(g, "g", opacity=_n(op))
+            op = 1.0
         so = op * min(max(_f(st.get("strokeOpacity"), 100), 0.0), 100.0) / 100.0 * (sa if sa is not None else 1.0)
         # a filled head is painted in the stroke colour, with the fill alpha (fillOpacity) as its alpha
         fo = op * min(max(_f(st.get("fillOpacity"), 100), 0.0), 100.0) / 100.0 * (sa if sa is not None else 1.0)
@@ -4991,7 +5071,7 @@ class _Page(object):
         lx, ly = self._label_centre(c, pts)
         width = c.wd + 2 if st.get("whiteSpace") == "wrap" and c.wd > 0 else None
         self._label_fixed_width = False
-        self._label_outside = (False, False)
+        self._label_pos = ("center", "middle")
         self._text_in(g, c, lines, (lx, ly, 0.0, 0.0), st.get("html") == "1", edge_width=width)
 
 

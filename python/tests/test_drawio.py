@@ -680,3 +680,59 @@ class TestReviewThreeReproducers(unittest.TestCase):
         self.assertLess(time.time() - t0, 5)
         self.assertIn("<svg", svg)
         self.assertIn("<svg", svg2)
+
+
+class TestReviewFourReproducers(unittest.TestCase):
+    render = staticmethod(TestReviewTwoReproducers.render)
+    v = staticmethod(TestReviewTwoReproducers.v)
+    e = staticmethod(TestReviewTwoReproducers.e)
+
+    def test_clipped_text_does_not_stretch_the_picture(self) -> None:
+        d = drawio.Diagram("overflow")
+        d.vertex("v", ["line"] * 100, (0, 0, 100, 30), style={"overflow": "hidden"})
+        svg = d.to_svg(margin=0).decode()
+        vb = [float(t) for t in re.search(r'viewBox="([^"]*)"', svg).group(1).split()]
+        self.assertLess(vb[3], 40, vb)
+        self.assertLess(len(re.findall(r"<text", svg)), 5)
+
+    def test_outside_captions_ignore_the_shapes_own_label_bounds(self) -> None:
+        def base(style):
+            svg = self.render(self.v("a", "html=0;verticalLabelPosition=bottom;verticalAlign=top;" + style, 0, 0, 100, 60, val="Caption"))
+            return float(re.search(r'<text[^>]* y="([\d.-]+)"', svg).group(1))
+        plain = base("rounded=0;")
+        for style in ("shape=cylinder3;boundedLbl=1;size=15;", "shape=mxgraph.c4.person2;", "swimlane;startSize=24;",
+                      "shape=doubleEllipse;", "shape=mxgraph.c4.mobileDeviceContainer;boundedLbl=1;"):
+            self.assertAlmostEqual(base(style), plain, delta=0.5, msg=style)
+        svg = self.render(self.v("a", "html=0;swimlane;startSize=24;labelPosition=right;align=left;", 0, 0, 100, 60, val="Caption"))
+        self.assertGreater(float(re.search(r'<text[^>]* x="([\d.-]+)"', svg).group(1)), 100)
+
+    def test_overflow_clip_follows_draw_io_for_outside_labels_with_spacing(self) -> None:
+        # draw.io's clip for this label is (88, 8, 104, 24); the caption is 106.7 wide and ends at 190, so
+        # only a sliver of the A falls outside it: the A stays (draw.io shows most of it)
+        svg = self.render(self.v("a", "html=0;labelPosition=right;align=right;spacing=10;overflow=hidden;", 0, 0, 100, 40,
+                                 val="Alpha Bravo Charlie"))
+        self.assertIn(">Alpha Bravo Charlie<", svg)
+        wide = self.render(self.v("a", "html=0;labelPosition=right;align=right;spacing=10;overflow=hidden;", 0, 0, 100, 40,
+                                  val="Alpha Bravo Charlie and a good deal more"))
+        self.assertNotIn(">Alpha Bravo Charlie and a good deal more<", wide)
+
+    def test_legacy_bpmn_gateway_is_drawn(self) -> None:
+        for style in ("background=gateway;outline=none;symbol=general;", "background=gateway;symbol=exclusiveGw;",
+                      "background=gateway;outline=none;symbol=parallelGw;", "background=gateway;symbol=complexGw;"):
+            svg = self.render(self.v("a", "shape=mxgraph.bpmn.shape;" + style, 0, 0, 100, 60))
+            self.assertIn("M 50 0 L 100 30 L 50 60 L 0 30 Z", svg, style)
+        svg = self.render(self.v("a", "shape=mxgraph.bpmn.shape;background=gateway;symbol=exclusiveGw;", 0, 0, 100, 60))
+        self.assertGreaterEqual(len(re.findall(r"<path", svg)), 2)           # the diamond and the cross
+
+    def test_opacity_group_composites_template_shapes_and_connectors(self) -> None:
+        for style in ("shape=mxgraph.bpmn.task2;taskMarker=user;", "shape=mxgraph.bpmn.event;outline=throwing;symbol=message;",
+                      "shape=mxgraph.bpmn.gateway2;gwType=exclusive;", "shape=mxgraph.archimate3.application;appType=comp;"):
+            plain = self.render(self.v("a", style + "opacity=50;", 0, 0, 100, 60))
+            grouped = self.render(self.v("a", style + "opacity=50;opacityGroup=1;", 0, 0, 100, 60))
+            self.assertNotIn("<g opacity", plain.split("<g transform")[1], style)
+            self.assertIn('<g opacity="0.5"', grouped, style)
+            self.assertNotIn("fill-opacity", grouped.split("<g transform")[1], style)
+        edge = lambda extra: self.render('<mxCell id="e" style="endArrow=classic;opacity=50;%s" edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
+                                         '<mxPoint x="0" y="0" as="sourcePoint"/><mxPoint x="100" y="0" as="targetPoint"/></mxGeometry></mxCell>' % extra)
+        self.assertNotIn("<g opacity", edge(""))
+        self.assertIn('<g opacity="0.5"', edge("opacityGroup=1;"))

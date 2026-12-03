@@ -211,8 +211,8 @@ def _paint(v: str | None, default: str):
 
 
 class Prim:
-    def __init__(self, pts, attrs, tag):
-        self.pts, self.attrs, self.tag = pts, attrs, tag
+    def __init__(self, pts, attrs, tag, gid=None):
+        self.pts, self.attrs, self.tag, self.gid = pts, attrs, tag, gid     # gid: the compositing group it is in
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         self.box = (min(xs), min(ys), max(xs), max(ys))
 
@@ -225,19 +225,23 @@ def primitives(svg_text: str):
     root = ET.fromstring(svg_text)
     out = []
 
-    def walk(el, m, depth, op):
+    groups = [0]
+
+    def walk(el, m, depth, op, gid=None):
         tag = el.tag.replace(NS, "")
         if tag in ("text", "switch", "foreignObject", "defs", "style", "title", "desc"):
             return
         m = _compose(m, _mat(el.get("transform")))
         if tag != "svg" and el.get("opacity"):
             op *= float(el.get("opacity"))
+            groups[0] += 1
+            gid = groups[0]          # a new layer: its identity, not just its opacity, is compared
         if tag in ("path", "rect", "ellipse", "polygon", "polyline", "line"):
-            prim(el, tag, m, depth, op)
+            prim(el, tag, m, depth, op, gid)
         for ch in el:
-            walk(ch, m, depth + 1, op)
+            walk(ch, m, depth + 1, op, gid)
 
-    def prim(el, tag, m, depth, op):
+    def prim(el, tag, m, depth, op, gid):
         fp = _paint(el.get("fill"), "#000000")
         sp = _paint(el.get("stroke"), "none")
         # opacity of an enclosing group stays a separate attribute (a compositing boundary): a layer
@@ -288,7 +292,7 @@ def primitives(svg_text: str):
             "fill": fill, "fo": round(fo, 2) if fill != "none" else 1.0,
             "stroke": stroke, "so": round(so, 2) if stroke != "none" else 1.0,
             "sw": round(sw, 2), "dash": dash if stroke != "none" else (), "grp": round(op, 2),
-        }, tag))
+        }, tag, gid))
     walk(root, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, 1.0)
     return _join_fill_and_outline(out)
 
@@ -356,15 +360,34 @@ def same_primitive(a: Prim, b: Prim) -> bool:
     return _outline_distance(a.pts, b.pts) == 0.0
 
 
+pairs: list = []        # (index in want, index in got) of the last match()
+
+
+def groups_agree(want, got, pairs) -> bool:
+    """Primitives that share a compositing group in one export share one in the other, and no more."""
+    fwd, back = {}, {}
+    for i, j in pairs:
+        a, b = want[i].gid, got[j].gid
+        if (a is None) != (b is None):
+            return False
+        if a is None:
+            continue
+        if fwd.setdefault(a, b) != b or back.setdefault(b, a) != a:
+            return False
+    return True
+
+
 def match(want, got):
     """(missing, extra, order_ok): the primitives of `want` that have no equal in `got` (each used once),
     the primitives of `got` left over, and whether the matched ones keep their painting order."""
+    del pairs[:]
     used, missing, hits = set(), [], []
     for i, w in enumerate(want):
         for j, g in enumerate(got):
             if j not in used and same_primitive(w, g):
                 used.add(j)
                 hits.append(j)
+                pairs.append((i, j))
                 break
         else:
             missing.append(i)
@@ -473,7 +496,7 @@ class TestAgainstDrawIo(unittest.TestCase):
                 return (round(p.box[2] - p.box[0], 1), round(p.box[3] - p.box[1], 1))
             self.assertEqual(dims(r[i]), rd, f"{name}: box {i} of draw.io's")
             hits = [j for j, p in enumerate(o) if p.attrs == r[i].attrs and dims(p) == od
-                    and abs(p.box[0] - r[i].box[0]) <= 1.5 and abs(p.box[1] - r[i].box[1]) <= 1.5]
+                    and abs((p.box[0] + p.box[2]) - (r[i].box[0] + r[i].box[2])) <= 2.0 and abs(p.box[1] - r[i].box[1]) <= 1.5]
             self.assertEqual(len(hits), 1, f"{name}: our box for {i}")
             o[hits[0]] = r[i]
         missing, extra, order_ok = match(r, o)
@@ -484,6 +507,7 @@ class TestAgainstDrawIo(unittest.TestCase):
         self.assertEqual(stale, [], f"{name}: allowance for primitives that now match")
         unexpected = [o[j].label() for j in extra if j not in ke]
         self.assertEqual(unexpected, [], f"{name}: we draw these, draw.io does not")
+        self.assertTrue(groups_agree(r, o, pairs), f"{name}: the compositing groups differ from draw.io's")
         # the order of everything that matched is checked whatever else is allowed
         if ordered:
             self.assertTrue(order_ok, f"{name}: painting order differs from draw.io's")
@@ -513,6 +537,23 @@ class TestAgainstDrawIo(unittest.TestCase):
             self.assertEqual(a[9], b[9], where + " decoration")
             self.assertEqual(a[10], b[10], where + " style")
             self.assertAlmostEqual(a[11], b[11], delta=0.2, msg=where + " turn")
+
+    def test_the_comparator_sees_compositing_group_boundaries(self) -> None:
+        rects = '<rect x="0" y="0" width="20" height="20" fill="#f00"/><rect x="10" y="10" width="20" height="20" fill="#00f"/>'
+        one = f'<svg xmlns="http://www.w3.org/2000/svg"><g opacity="0.5">{rects}</g></svg>'
+        two = ('<svg xmlns="http://www.w3.org/2000/svg"><g opacity="0.5"><rect x="0" y="0" width="20" height="20" fill="#f00"/></g>'
+               '<g opacity="0.5"><rect x="10" y="10" width="20" height="20" fill="#00f"/></g></svg>')
+        a, b = primitives(one), primitives(two)
+        self.assertEqual(match(a, b)[:2], ([], []))          # same primitives, same opacity values
+        self.assertFalse(groups_agree(a, b, list(pairs)))     # not the same layers
+        match(a, primitives(one))
+        self.assertTrue(groups_agree(a, primitives(one), list(pairs)))
+
+    def test_the_label_box_allowance_is_constrained(self) -> None:
+        bad = {51: ((28.0, 14.0), (27.7, 13.2))}
+        with self.assertRaises(AssertionError):
+            self.check("edge-labels", label_boxes={1: ((63.0, 14.0), (10.0, 13.2))})
+        del bad
 
     def test_every_reference_is_covered(self) -> None:
         names = {p.name[:-len(".ref.svg")] for p in REFS.glob("*.ref.svg")}
@@ -607,7 +648,7 @@ class TestAgainstDrawIo(unittest.TestCase):
         "named-styles": {2: ((53.0, 15.0), (52.7, 14.4))},
         "edge-labels": {i: ((63.0, 14.0), (63.2, 13.2)) for i in (1, 3, 5, 7, 9, 11, 13, 15, 17, 19)}
         | {21: ((91.0, 18.0), (91.5, 16.8)), 23: ((68.0, 14.0), (69.3, 13.2)),
-           25: ((69.0, 14.0), (69.3, 13.2)), 29: ((69.0, 14.0), (69.3, 13.2))},
+           25: ((69.0, 14.0), (69.3, 13.2)), 27: ((88.0, 14.0), (69.3, 13.2)), 29: ((69.0, 14.0), (69.3, 13.2))},
     }
 
     def test_labels(self) -> None:
@@ -615,10 +656,9 @@ class TestAgainstDrawIo(unittest.TestCase):
         self.check_text("labels")
 
     def test_edge_label_alignment_and_spacing(self) -> None:
-        # index 27 is Courier New, which has the width of a monospace font in a browser (88 px against
-        # the 69.3 px we measure with Helvetica's widths)
-        self.check("edge-labels", label_boxes=self.LABEL_BOXES["edge-labels"],
-                   known_missing={27: "Courier New text width"}, known_extra={27: "Courier New text width"})
+        # box 27 is Courier New, which has the width of a monospace font in a browser (88 px against the
+        # 69.3 px we measure with Helvetica's widths): the same box about its centre, in the same paint
+        self.check("edge-labels", label_boxes=self.LABEL_BOXES["edge-labels"])
         self.check_text("edge-labels")
 
     def test_overflow_hidden_clips_where_draw_io_clips(self) -> None:
@@ -649,6 +689,26 @@ class TestAgainstDrawIo(unittest.TestCase):
 
     def test_overall_opacity_is_per_paint_unless_opacity_group(self) -> None:
         self.check("opacity")
+
+    def test_captions_outside_a_shape_ignore_its_own_label_bounds(self) -> None:
+        self.check("captions")
+        self.check_text("captions")
+
+    def test_plain_text_label_wraps_as_draw_io_wraps_it(self) -> None:
+        """draw.io's Graph treats whiteSpace=wrap as html for layout: the export keeps the label in a
+        foreignObject whose bitmap fallback is two lines high, and no <text> at all."""
+        ours_svg, ref_svg = _read("wrap-plain")
+        self.assertIn("<foreignObject", ref_svg)
+        self.assertNotIn("<text", ref_svg.split("<switch>")[1].split("</foreignObject>")[0])
+        self.assertIn("Alpha Bravo Charlie", ref_svg)
+        self.assertEqual(len(re.findall(r"<text", ours_svg)), 2)
+        self.assertEqual([t[0] for t in texts(ours_svg)], ["Alpha Bravo", "Charlie"])
+
+    def test_legacy_bpmn_shape_backgrounds_outlines_and_symbols(self) -> None:
+        self.check("bpmn-shape")
+
+    def test_opacity_group_on_template_shapes_and_connectors(self) -> None:
+        self.check("opacity-group")
 
     def test_named_styles(self) -> None:
         self.check("named-styles", label_boxes=self.LABEL_BOXES["named-styles"])
