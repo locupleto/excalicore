@@ -268,11 +268,14 @@ class Diagram:
         ``mxfile`` lets a caller that rewrites the cells after building them
         (wraps them in ``<object>`` elements, enriches a label) draw and carry
         the rewritten file instead of the builder's own; it must describe the
-        same diagram.
+        same diagram. An edge's ``label_at`` (see :meth:`edge`) puts its label there in the
+        picture; the file itself keeps draw.io's own label position on the line.
         """
+        spots = {c.id: c.label_at for c in self._cells.values()
+                 if c.kind == "edge" and c.label_at is not None}
         return drawio_svg.render(
             mxfile if mxfile is not None else self.to_mxfile(),
-            margin=margin, background=background,
+            margin=margin, background=background, label_at=spots,
         )
 
 

@@ -240,8 +240,8 @@ presentation attributes only (no `<style>`, `foreignObject`, `<marker>`,
 filters or `<use>`), so Word renders it. `shadow=1` is drawn as a hard-edged offset copy (`shadowOffsetX/Y`, `shadowColor`, `shadowOpacity`, no blur) because draw.io's own shadow is a CSS filter; vertices only. `to_svg(mxfile=tree)` draws a tree the
 caller enriched (HTML labels, `<object>` placeholders) instead of the builder's
 own. The TypeScript `toSvg` is unchanged and still draws the simple picture;
-`corpus/drawio` keeps it fixed as `svgSimple`. `to_svg` and `Diagram` keep
-their signatures.
+`corpus/drawio` keeps it fixed as `svgSimple`. `to_svg` gained the keyword `mxfile`;
+every existing call keeps working, and an edge's `label_at` is honoured.
 
 No palette and no mapping from kinds to shapes: those are the application's.
 

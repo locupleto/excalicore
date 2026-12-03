@@ -267,11 +267,17 @@ class TestWordSafety(unittest.TestCase):
     """Word's SVG renderer draws presentation attributes only."""
 
     def check(self, svg: bytes) -> None:
-        text = svg.decode()
-        for bad in WORD_UNSAFE:
-            self.assertNotIn(bad, text)
-        ET.fromstring(text)
-
+        root = ET.fromstring(svg.decode())
+        # the embedded model (the ``content`` attribute) is data, not drawing: look at the drawing only
+        for el in root.iter():
+            tag = el.tag.split("}")[-1]
+            self.assertNotIn(tag, ("style", "foreignObject", "marker", "filter", "use", "switch", "image"))
+            self.assertNotIn("style", el.attrib, f"<{tag}> has a style attribute")
+            for k, v in el.attrib.items():
+                if k == "content":
+                    continue
+                for bad in ("light-dark(", "var(", "url(#"):
+                    self.assertNotIn(bad, v, f"{k} on <{tag}>")
     def test_the_board(self) -> None:
         self.check(board().to_svg())
 
@@ -361,3 +367,74 @@ class TestCorpus(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRendererRobustness(unittest.TestCase):
+    """Behaviours the Codex review of the SVG renderer asked to pin."""
+
+    def test_label_at_moves_the_label(self) -> None:
+        def svg(spot):
+            d = drawio.Diagram("t")
+            d.vertex("a", ["A"], (0, 0, 60, 40))
+            d.vertex("b", ["B"], (300, 0, 60, 40))
+            d.edge("e", "a", "b", [(60, 20), (300, 20)], ["LBLX"], label_at=spot)
+            return d.to_svg().decode()
+        self.assertNotEqual(svg((150, 30)), svg((150, 600)))
+
+    def test_non_finite_numbers_never_reach_the_svg(self) -> None:
+        d = drawio.Diagram("t")
+        d.vertex("a", ["A"], (0, 0, 60, 40), style={"fontSize": "NaN", "strokeWidth": "NaN"})
+        d.vertex("b", ["B"], (float("nan"), 0, float("inf"), 40))
+        out = d.to_svg().decode().lower()
+        for bad in ("nan", "inf\"", "infinity"):
+            self.assertNotIn(bad, out.replace(" content=", " c=").split(" c=")[0])
+
+    @staticmethod
+    def _edge_svg(style: str, margin: float = 0) -> str:
+        model = ET.fromstring(
+            '<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+            f'<mxCell id="e" style="{style}" edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
+            '<mxPoint x="0" y="30" as="sourcePoint"/><mxPoint x="100" y="30" as="targetPoint"/>'
+            '</mxGeometry></mxCell></root></mxGraphModel></diagram></mxfile>')
+        from excalicore import drawio_svg
+        return drawio_svg.render(model, margin=margin).decode()
+
+    def test_a_lone_horizontal_edge_has_a_viewport(self) -> None:
+        root = ET.fromstring(self._edge_svg("html=1;"))
+        self.assertGreater(float(root.get("height", "0").rstrip("px")), 0)
+
+    def test_arrowheads_stay_inside_the_viewbox(self) -> None:
+        root = ET.fromstring(self._edge_svg("endSize=100;endArrow=classic;"))
+        _, y0, _, h = (float(v) for v in root.get("viewBox").split())
+        self.assertLess(y0, 0)
+        self.assertGreater(y0 + h, 60)
+
+    def test_deep_nesting_does_not_recurse(self) -> None:
+        d = drawio.Diagram("t")
+        parent = None
+        for i in range(1500):
+            d.container(f"c{i}", "c", (i, i, 4000 - 2 * i, 4000 - 2 * i), parent=parent)
+            parent = f"c{i}"
+        ET.fromstring(d.to_svg())
+
+    def test_alpha_colours_become_svg_1_1_paint_and_opacity(self) -> None:
+        d = drawio.Diagram("t")
+        d.vertex("a", ["A"], (0, 0, 60, 40), style={"fillColor": "rgba(255,0,0,0.3)",
+                                                    "strokeColor": "#0000ff80"})
+        root = ET.fromstring(d.to_svg())
+        shape = [e for e in root.iter() if e.get("fill") == "#ff0000"]
+        self.assertTrue(shape)
+        self.assertAlmostEqual(float(shape[0].get("fill-opacity")), 0.3, places=2)
+        for e in root.iter():
+            for k, v in e.attrib.items():
+                if k != "content":
+                    self.assertNotIn("rgba", v)
+
+    def test_unknown_marker_is_not_substituted(self) -> None:
+        def head(kind):
+            root = ET.fromstring(self._edge_svg(f"endArrow={kind};"))
+            return [(e.tag, sorted((k, v) for k, v in e.attrib.items() if k != "content"))
+                    for e in root.iter()]
+        self.assertNotEqual(head("ERmany"), head("classic"))
+        self.assertNotEqual(head("ERmany"), head("ERoneToMany"))
+        self.assertEqual(len(head("noSuchMarkerKind")), len(head("none")))

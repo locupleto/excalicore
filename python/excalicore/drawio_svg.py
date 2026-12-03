@@ -27,6 +27,7 @@ may break a word earlier or later than a browser would; text placement is within
 from __future__ import annotations
 
 import base64
+import bisect
 import json
 import math
 import re
@@ -90,31 +91,71 @@ def _tw(text, size, bold=False):
 
 
 def _n(v):
+    if v != v or v in (float("inf"), float("-inf")):
+        return "0"      # a number that is not one never reaches the picture
     s = "%.2f" % v
     s = s.rstrip("0").rstrip(".") if "." in s else s
     return "0" if s in ("-0", "") else s
 
 
+_LIMIT = 1e9    # no coordinate, size or width beyond this is a drawing; it is a mistake
+
+
 def _f(v, default=0.0):
+    """A style or geometry number: the default for anything that is not a finite number, and
+    never beyond +-1e9 (NaN, Infinity and 1e308 would otherwise reach the output or the maths)."""
     try:
-        return float(v)
+        f = float(v)
     except (TypeError, ValueError):
         return default
+    if f != f or f in (float("inf"), float("-inf")):
+        return default
+    return max(-_LIMIT, min(_LIMIT, f))
+
+
+_HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z")
+_RGB_RE = re.compile(r"rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)(?:[\s,/]+([\d.]+%?))?\s*\)\Z", re.I)
+
+
+def _colour_a(v, default=None):
+    """A draw.io colour as SVG 1.1: (paint, alpha). The paint is a #rrggbb, #rgb or colour name (None
+    for 'none'); alpha is None or 0..1, taken from rgba() and #rrggbbaa, which SVG 1.1 has no notation
+    for. Anything that is not a colour (a bad hex, url(...), a script) is the default."""
+    if v is None:
+        return default, None
+    v = v.strip()
+    if v == "" or v in ("default", "inherit"):
+        return default, None
+    if v.lower() in ("none", "transparent"):
+        return None, None
+    if _HEX_RE.match(v):
+        h = v[1:]
+        if len(h) in (3, 4):
+            h = "".join(ch * 2 for ch in h)
+        if len(h) == 8:
+            return "#" + h[:6].lower(), int(h[6:], 16) / 255.0
+        return v.lower() if len(v) == 7 else v, None
+    m = _RGB_RE.match(v)
+    if m:
+        def chan(t):
+            x = float(t[:-1]) * 2.55 if t.endswith("%") else float(t)
+            return min(255, max(0, int(round(x))))
+        r, g, b = (chan(m.group(i)) for i in (1, 2, 3))
+        al = None
+        if m.group(4) is not None:
+            t = m.group(4)
+            al = float(t[:-1]) / 100.0 if t.endswith("%") else float(t)
+            al = min(1.0, max(0.0, al))
+            al = None if al >= 1.0 else al
+        return "#%02x%02x%02x" % (r, g, b), al
+    if re.match(r"^[A-Za-z]+\Z", v):
+        return v, None
+    return default, None
 
 
 def _colour(v, default=None):
-    """An SVG colour from a draw.io style value (None for 'none')."""
-    if v is None or v == "default":
-        return default
-    v = v.strip()
-    if v.lower() == "none" or not v:
-        return None
-    m = re.match(r"rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)", v)
-    if m:
-        return "#%02x%02x%02x" % tuple(min(255, int(g)) for g in m.groups())
-    if re.match(r"^#[0-9a-fA-F]{3,8}$", v) or re.match(r"^[A-Za-z]+$", v):
-        return v
-    return default
+    """An SVG colour from a draw.io style value (None for 'none'); its alpha, if any, is _colour_a's."""
+    return _colour_a(v, default)[0]
 
 
 class _Html(HTMLParser):
@@ -179,7 +220,7 @@ class _Html(HTMLParser):
             if k == "font-size":
                 m = re.match(r"([\d.]+)\s*(px|pt|em)?", v)
                 if m:
-                    n = float(m.group(1))
+                    n = _f(m.group(1), top["size"])
                     top["size"] = n * (1.333 if m.group(2) == "pt" else
                                        top["size"] if m.group(2) == "em" else 1)
             elif k == "color":
@@ -248,14 +289,37 @@ def _html_lines(value, html, base, nl2br=True):
     return p.lines
 
 
+def _is_cjk(ch):
+    o = ord(ch)
+    return (0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF
+            or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x3FFFF)
+
+
+def _word_tokens(runs):
+    """The break units of a line: ('s', pieces) for a run of spaces, ('w', pieces) for a word. A word
+    runs on across styled runs (so <b>he</b>llo is one word), and breaks after every CJK character,
+    which browsers may break between."""
+    toks, cur, kind, prev = [], [], None, None
+    for r in runs:
+        for ch in r[0]:
+            k = "s" if ch == " " else "w"
+            if cur and (k != kind or (k == "w" and (_is_cjk(ch) or _is_cjk(prev)))):
+                toks.append((kind, cur))
+                cur = []
+            kind, prev = k, ch
+            if cur and cur[-1][1] is r:
+                cur[-1] = (cur[-1][0] + ch, r)
+            else:
+                cur.append((ch, r))
+    if cur:
+        toks.append((kind, cur))
+    return toks
+
+
 def _wrap_runs(runs, width):
     """Break one line of runs into lines no wider than `width` (None: do not wrap)."""
     if width is None:
         return [runs]
-    toks = []
-    for r in runs:
-        for part in re.findall(r" +|[^ ]+", r[0]):
-            toks.append((part, r))
     lines, cur, cw = [], [], 0.0
 
     def close():
@@ -264,17 +328,17 @@ def _wrap_runs(runs, width):
         lines.append(list(cur))
         del cur[:]
 
-    for text, r in toks:
-        w = _tw(text, r[1], r[2])
-        if text.strip(" ") == "":
+    for kind, pieces in _word_tokens(runs):
+        w = sum(_tw(t, r[1], r[2]) for t, r in pieces)
+        if kind == "s":
             if cur:
-                cur.append((text, r))
+                cur.extend(pieces)
                 cw += w
             continue
         if cur and cw + w > width + 0.01:
             close()
             cw = 0.0
-        cur.append((text, r))
+        cur.extend(pieces)
         cw += w
     if cur or not lines:
         close()
@@ -357,10 +421,7 @@ def _place_geo(g, pbox):
         return (pbox[0], pbox[1], 0.0, 0.0) if pbox else (0.0, 0.0, 0.0, 0.0)
 
     def num(v):
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            return 0.0
+        return _f(v, 0.0)
     x, y, w, h = num(g.get("x")), num(g.get("y")), num(g.get("width")), num(g.get("height"))
     px, py, pw, ph = pbox if pbox else (0.0, 0.0, 0.0, 0.0)
     if g.get("relative") == "1" and pbox:
@@ -374,7 +435,10 @@ def _place_geo(g, pbox):
 
 
 def _fx(v):
-    v = round(float(v), 2)
+    v = float(v)
+    if v != v or v in (float("inf"), float("-inf")):
+        return "0"
+    v = round(v, 2)
     return str(int(v)) if v == int(v) else ("%.2f" % v).rstrip("0").rstrip(".")
 
 
@@ -383,9 +447,10 @@ def _sv_dash(st, sw):
     if st.get("dashed") != "1":
         return None
     toks = []
+    k = 1.0 if st.get("fixDash") == "1" else max(sw, 1.0)    # fixDash: the pattern is in pixels
     for t in re.split(r"[\s,]+", (st.get("dashPattern") or "3 3").strip()):
         try:
-            toks.append(float(t) * max(sw, 1.0))
+            toks.append(float(t) * k)
         except ValueError:
             pass
     toks = toks or [3.0, 3.0]
@@ -395,11 +460,12 @@ def _sv_dash(st, sw):
 
 
 def _sv_colour(v, default):
-    if v in (None, ""):
-        return default
-    if v in ("default", "inherit"):
-        return default
-    return v
+    """Paint of a BPMN primitive: SVG 1.1 colours only (the alpha is _sv_alpha's)."""
+    return _colour_a(v, default)[0] or "none"
+
+
+def _sv_alpha(v):
+    return _colour_a(v, None)[1]
 
 
 _HELV = (278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
@@ -1599,10 +1665,7 @@ _EDGE_STYLES = {"orthogonalEdgeStyle": _rt_orth, "elbowEdgeStyle": _rt_elbow, "s
 
 
 def _sv_num(v, default):
-    try:
-        return float(v) if v not in (None, "") else default
-    except ValueError:
-        return default
+    return _f(v, default) if v not in (None, "") else default
 
 
 def _dio_path(st, S, T, ctrl, term=None):
@@ -1614,7 +1677,9 @@ def _dio_path(st, S, T, ctrl, term=None):
     if _js_is1(st, "fixedPointSpacing", 0) or _js_val(st, "sourcePort") is not None or \
             _js_val(st, "targetPort") is not None:
         raise NotImplementedError("fixedPointSpacing / sourcePort / targetPort")
-    name = None if st.get("noEdgeStyle") == "1" else st.get("edgeStyle")
+    # `none` names no router in draw.io's registry: the edge is routed by its waypoints alone, but its
+    # ends still go through the terminal-point pipeline (rotation, flips, ports), as with noEdgeStyle.
+    name = None if st.get("noEdgeStyle") == "1" or st.get("edgeStyle") == "none" else st.get("edgeStyle")
     fn = _EDGE_STYLES.get(name)
     if name and fn is None:
         raise NotImplementedError(name)
@@ -1775,6 +1840,8 @@ class _SvgCtx:
         self.dash = _sv_dash(dict(st, dashed="1"), self.sw)
         self.dashed = st.get("dashed") == "1"
         op = _sv_num(st.get("opacity"), 100.0) / 100.0
+        self.fa = _sv_alpha(st.get("fillColor"))
+        self.sa = _sv_alpha(st.get("strokeColor"))
         self.fop = op * _sv_num(st.get("fillOpacity"), 100.0) / 100.0
         self.sop = op * _sv_num(st.get("strokeOpacity"), 100.0) / 100.0
         rot = _sv_num(st.get("rotation"), 0.0)
@@ -1786,10 +1853,15 @@ def _svg_apply(e, ctx, dash_ok=True):
     if e.get("stroke", "none") != "none":
         if dash_ok and ctx.dashed and "stroke-dasharray" not in e.attrib:
             e.set("stroke-dasharray", ctx.dash)
-        if ctx.sop != 1:
-            e.set("stroke-opacity", _fx(ctx.sop))
-    if e.get("fill", "none") != "none" and ctx.fop != 1:
-        e.set("fill-opacity", _fx(ctx.fop))
+        so = ctx.sop * (ctx.sa if ctx.sa is not None and e.get("stroke") == ctx.S else
+                        ctx.fa if ctx.fa is not None and e.get("stroke") == ctx.F else 1.0)
+        if so != 1:
+            e.set("stroke-opacity", _fx(so))
+    if e.get("fill", "none") != "none":
+        fo = ctx.fop * (ctx.fa if ctx.fa is not None and e.get("fill") == ctx.F else
+                        ctx.sa if ctx.sa is not None and e.get("fill") == ctx.S else 1.0)
+        if fo != 1:
+            e.set("fill-opacity", _fx(fo))
     if ctx.rot:
         e.set("transform", ctx.rot)
 
@@ -1918,6 +1990,10 @@ def _bpmn_shape(g, st, x, y, w, h):
         if ctx.sw != 1:
             e.set("stroke-width", _fx(ctx.sw))
         _svg_apply(e, ctx)
+        loops = [k for flag, k in _SVG_LOOPS if st.get(flag) == "1"]
+        for i, k in enumerate(loops):
+            _svg_layer(out, g, "tl|" + k, box, 0, (14 * i - 7 * len(loops) + 7, 1 - 0.5 * sw),
+                       ctx, dash_ok=False)
         mk = st.get("taskMarker", "abstract")
         if mk in _SVG_MARKERS:
             _svg_layer(out, g, "tm|" + mk, box, 0, (-0.5, -0.5), ctx, dash_ok=False)
@@ -1953,15 +2029,122 @@ def _bpmn_shape(g, st, x, y, w, h):
     return False
 
 
-def _sv_head(out, g, kind, fill, size, sw, P, u, S):
+def _sv_head_extra(g, kind, filled, size, sw, tip, u, S, source, fillcol):
+    """The markers draw.io registers outside the harvested table (shapes-*.js and Graph.js): entity
+    relation, SysML and Mermaid ends, baseDash, manyOptional, openAsync, circlePlus. Each is a port of
+    its mxMarker function, with draw.io's own names for the arithmetic: (m, n) is the unit vector
+    scaled by size + stroke width + 1, p the radius. Returns how far the line stops short of `tip`, or
+    None when `kind` is not one of them."""
+    ux, uy = -u[0], -u[1]          # draw.io's unit vector points INTO the tip
+    bx, by = tip
+    k = sw
+    m, n = ux * (size + k + 1), uy * (size + k + 1)
+    p = size / 2.0
+    pe = [bx, by]
+
+    def path(d, fill="none"):
+        e = ET.SubElement(g, "path", {"d": d, "fill": fill, "stroke": S, "stroke-miterlimit": "10"})
+        if sw != 1:
+            e.set("stroke-width", _fx(sw))
+        return e
+
+    def circle(cx, cy, r, fill):
+        e = ET.SubElement(g, "ellipse", {"cx": _fx(cx), "cy": _fx(cy), "rx": _fx(r), "ry": _fx(r),
+                                         "fill": fill, "stroke": S})
+        if sw != 1:
+            e.set("stroke-width", _fx(sw))
+
+    def poly(*pts, close=False):
+        d = "M " + " L ".join("%s %s" % (_fx(a), _fx(b)) for a, b in pts)
+        return d + (" Z" if close else "")
+
+    def lines(*segs):          # separate two-point strokes in one path
+        return " ".join("M %s %s L %s %s" % (_fx(a[0]), _fx(a[1]), _fx(b[0]), _fx(b[1])) for a, b in segs)
+    one = lambda: ((bx - m / 2 - n / 2, by - n / 2 + m / 2), (bx - m / 2 + n / 2, by - n / 2 - m / 2))
+    two = lambda: ((bx - m - n / 2, by - n + m / 2), (bx - m + n / 2, by - n - m / 2))
+    crow = lambda: [(bx + n / 2, by - m / 2), (bx - m, by - n), (bx - n / 2, by + m / 2)]
+    if kind == "ERone":
+        path(lines(one()))
+    elif kind == "ERmandOne":
+        path(lines(one(), two()))
+    elif kind == "ERmany":
+        path(poly(*crow()))
+    elif kind == "ERoneToMany":
+        path(lines(two()) + " " + poly(*crow()))
+    elif kind in ("ERzeroToMany", "ERzeroToOne"):
+        if not filled:
+            pe = [bx - (2 * m - ux * k / 2), by - (2 * n - uy * k / 2)]
+        circle(bx - 1.5 * m, by - 1.5 * n, p, "#ffffff" if filled else "none")
+        if kind == "ERzeroToMany":
+            d = poly(*crow())
+            if not filled:
+                d += " " + lines(((bx - m, by - n), (bx, by)))
+        else:
+            d = lines(((bx - m / 2 - n / 2, by - n / 2 + m / 2), (bx - m / 2 + n / 2, by - n / 2 - m / 2)))
+            if not filled:
+                d += " " + lines(((bx - m - ux * k / 2, by - n - uy * k / 2), (bx, by)))
+        path(d)
+    elif kind == "baseDash":
+        path(lines(((bx - n / 2, by + m / 2), (bx + n / 2, by - m / 2))))
+    elif kind == "manyOptional":
+        pe = [bx - (2 * m - ux * k / 2), by - (2 * n - uy * k / 2)]
+        circle(bx - 1.5 * m, by - 1.5 * n, p, S if filled else "none")
+        path(lines(((bx, by), (bx - m, by - n))) + " " + poly((bx + n / 2, by - m / 2), (bx - m, by - n),
+                                                              (bx - n / 2, by + m / 2)))
+    elif kind == "openAsync":
+        a, c = ux * (size + k), uy * (size + k)
+        tipx = (bx - a - c / 2, by - c + a / 2) if source else (bx + c / 2 - a, by - c - a / 2)
+        path(lines(((bx, by), tipx)))
+    elif kind in ("mermaidExtension", "mermaidDiamond"):
+        h = 17.0 / 6.0
+        a, c = ux * (size + k), uy * (size + k)
+        pe = [bx - a, by - c]
+        if kind == "mermaidExtension":
+            d = poly((bx, by), (bx - a - c / h, by - c + a / h), (bx - a + c / h, by - c - a / h), close=True)
+        else:
+            d = poly((bx, by), (bx - a / 2 - c / h, by - c / 2 + a / h), (bx - a, by - c),
+                     (bx - a / 2 + c / h, by - c / 2 - a / h), close=True)
+        path(d, S if filled else "none")
+    elif kind == "circlePlus":
+        # the circle marker, then a plus across it
+        extra = _sv_head(None, g, "circle", filled, size, sw, tip, u, S)
+        pe = [bx - ux * extra, by - uy * extra]
+        ua, la = ux * (size + 2 * k), uy * (size + 2 * k)
+        path(lines(((bx - ux * k, by - uy * k), (bx - 2 * ua + ux * k, by - 2 * la + uy * k)),
+                   ((bx - ua - la + uy * k, by - la + ua - ux * k), (bx + la - ua - uy * k, by - la - ua + ux * k))))
+    elif kind == "sysMLFound":
+        circle(bx - 0.5 * m, by - 0.5 * n, p, S)
+    elif kind == "sysMLLost":
+        path(poly((bx - 1.5 * m - n / 2, by - 1.5 * n + m / 2), (bx - m / 2, by - n / 2),
+                  (bx - 1.5 * m + n / 2, by - 1.5 * n - m / 2)))
+        circle(bx - 0.5 * m, by - 0.5 * n, p, S)
+    elif kind == "sysMLPackCont":
+        path(lines(one()))
+        circle(bx - 0.5 * m, by - 0.5 * n, p, "none")
+    elif kind == "sysMLReqInt":
+        circle(bx - 0.5 * m, by - 0.5 * n, p, fillcol or "none")
+    elif kind == "sysMLProvInt":
+        path("M %s %s A %s %s 0 0 1 %s %s" % (_fx(bx - n / 2), _fx(by + m / 2), _fx(p), _fx(p),
+                                              _fx(bx + n / 2), _fx(by - m / 2)), fillcol or "none")
+    elif kind == "sysMLx":
+        path(lines(((bx - m / 2 - n / 2, by - n / 2 + m / 2), (bx + m / 2 + n / 2, by + n / 2 - m / 2)),
+                   ((bx + m / 2 - n / 2, by + n / 2 + m / 2), (bx - m / 2 + n / 2, by - n / 2 - m / 2))))
+    else:
+        return None
+    return math.hypot(pe[0] - bx, pe[1] - by)
+
+
+def _sv_head(out, g, kind, fill, size, sw, P, u, S, source=False, fillcol=None):
     """The arrowhead of draw.io at line end P (u: unit vector from P along the line).
-    Returns how far the line stops short of P."""
+    Returns how far the line stops short of P. A marker draw.io does not register draws nothing
+    (and leaves the line whole), as in draw.io."""
     if kind in (None, "none", ""):
         return 0.0
     t = _svg_tables()
-    rec = t["A"].get("%s|%d" % (kind, 1 if fill else 0)) or t["A"].get("classic|%d" % (1 if fill else 0))
+    rec = t["A"].get("%s|%d" % (kind, 1 if fill else 0))
     if rec is None:
-        return 0.0
+        got = _sv_head_extra(g, kind, fill, size, sw, P, u, S, source, fillcol)
+        return got or 0.0
     nx, ny = u[1], -u[0]
     ctx = _SvgCtx({"strokeColor": S, "strokeWidth": str(sw)}, 0, 0, 0, 0)
     for pid in rec["p"]:
@@ -1974,6 +2157,8 @@ def _sv_head(out, g, kind, fill, size, sw, P, u, S):
         while i < len(kinds):
             if kinds[i] == "d":           # (distance back from the tip, across) -> page coordinates
                 d_, s_ = vals[i], vals[i + 1]
+                if source and kind == "async":
+                    s_ = -s_      # the async head turns to the other side at a line's start
                 outv += [P[0] + u[0] * d_ + nx * s_, P[1] + u[1] * d_ + ny * s_]
                 i += 2
             else:
@@ -2077,13 +2262,8 @@ def _am_colour(v, default):
     """A draw.io colour as an SVG paint, (paint, opacity or None)."""
     if v is None or v in ("default", ""):
         return default, None
-    if v == "none":
-        return "none", None
-    if re.match(r"^#[0-9a-fA-F]{8}$", v):
-        return v[:7], int(v[7:], 16) / 255.0
-    if re.match(r"^#[0-9a-fA-F]{3}$|^#[0-9a-fA-F]{6}$|^[A-Za-z]+$", v):
-        return v, None
-    return default, None
+    paint, alpha = _colour_a(v, default)
+    return (paint or "none"), alpha
 
 
 class _Pen:
@@ -2695,14 +2875,18 @@ class _ArchimateBrush(object):
         pen = _Pen(dashed or bool(pt["dash"]))
         fn(pen, w, h)
         ink = pt["stroke"]
-        inkfill = ink if ink != "none" else "#000000"  # as draw.io does for strokeColor=none
+        inkfill = "#000000"  # draw.io fills the ink parts of these icons black, whatever the stroke
+        fo = (pt["fop"] if pt["fop"] is not None else 1.0) * pt["falpha"] * pt["alpha"]
+        so = (pt["sop"] if pt["sop"] is not None else 1.0) * pt["salpha"] * pt["alpha"]
         for pr in pen.prims:
             sw = pt["sw"] * pr["w"]
             inked = ink != "none"
             if pr["mode"] == "f":
-                attrs = 'fill="%s" stroke="none"' % (inkfill if pr["ink"] else pt["fill"])
+                fill, stroked = (inkfill if pr["ink"] else pt["fill"]), False
+                attrs = 'fill="%s" stroke="none"' % fill
             else:
                 fill = "none" if pr["mode"] == "s" else (inkfill if pr["ink"] else pt["fill"])
+                stroked = inked
                 if not inked:
                     if fill == "none":
                         continue
@@ -2713,8 +2897,11 @@ class _ArchimateBrush(object):
                         attrs += ' stroke-linecap="round"'
                     if pr["dashed"]:
                         attrs += ' stroke-dasharray="%s"' % (pt["dash"] or "%s,%s" % (_n(3 * sw), _n(3 * sw)))
-            if pt["alpha"] < 0.999:
-                attrs += ' opacity="%s"' % _n(pt["alpha"])
+            # fill and stroke opacity (the colour's own alpha, fillOpacity / strokeOpacity, opacity)
+            if fill != "none" and fo < 0.999:
+                attrs += ' fill-opacity="%s"' % _n(max(fo, 0.0))
+            if stroked and so < 0.999:
+                attrs += ' stroke-opacity="%s"' % _n(max(so, 0.0))
             self.out.append('<path transform="translate(%s %s)" d="%s" %s/>'
                             % (_n(x + dx), _n(y + dy), pr["d"], attrs))
 
@@ -2760,7 +2947,7 @@ class _ArchimateBrush(object):
         out = []
         for tag, data, fill, sw, dash, cap in prims:
             # draw.io fills "ink" shapes black when strokeColor=none, but draws no outlines then
-            f = {"f": pt["fill"], "i": ink if ink != "none" else "#000000", "n": "none"}[fill]
+            f = {"f": pt["fill"], "i": "#000000", "n": "none"}[fill]
             inked = sw != 0 and ink != "none"  # width 0: drawn with fill only
             if inked:
                 width = pt["sw"] * sw if scale_sw else sw
@@ -2849,6 +3036,61 @@ class _ArchimateBrush(object):
 
 
 
+_PATH_TOK = re.compile(r"([A-Za-z])|(-?\d*\.?\d+(?:e-?\d+)?)")
+
+
+def _el_box(e):
+    """(x0, y0, x1, y1) of what an SVG element draws, ignoring its stroke, or None. Paths are read for
+    their absolute commands (control points count, which can only over-estimate)."""
+    tag = e.tag.split("}")[-1]
+    f = lambda k: _f(e.get(k), 0.0)
+    if tag == "rect":
+        return (f("x"), f("y"), f("x") + f("width"), f("y") + f("height"))
+    if tag == "ellipse":
+        return (f("cx") - f("rx"), f("cy") - f("ry"), f("cx") + f("rx"), f("cy") + f("ry"))
+    if tag in ("polygon", "polyline"):
+        v = [_f(t, 0.0) for t in re.split(r"[\s,]+", (e.get("points") or "").strip()) if t]
+        pts = list(zip(v[0::2], v[1::2]))
+    elif tag == "path":
+        pts, cmd, nums = [], None, []
+        need = {"M": 2, "L": 2, "T": 2, "Q": 4, "S": 4, "C": 6, "A": 7, "H": 1, "V": 1, "Z": 0}
+        cx = cy = 0.0
+
+        def flush():
+            nonlocal cx, cy
+            n = need.get(cmd.upper(), 0) if cmd else 0
+            while n and len(nums) >= n:
+                a, nums[:] = nums[:n], nums[n:]
+                if cmd.isupper():
+                    if cmd == "H":
+                        cx = a[0]
+                    elif cmd == "V":
+                        cy = a[0]
+                    elif cmd == "A":
+                        cx, cy = a[5], a[6]
+                    else:
+                        for i in range(0, len(a) - 1, 2):
+                            pts.append((a[i], a[i + 1]))
+                        cx, cy = a[-2], a[-1]
+                else:
+                    cx, cy = (cx + a[-2], cy + a[-1]) if n > 1 else (cx + a[0], cy)
+                pts.append((cx, cy))
+        for m in _PATH_TOK.finditer(e.get("d") or ""):
+            if m.group(1):
+                flush()
+                cmd, nums = m.group(1), []
+            else:
+                nums.append(_f(m.group(2), 0.0))
+                flush()
+        if not pts:
+            return None
+    else:
+        return None
+    if not pts:
+        return None
+    return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
 class _SCell(object):
     pass
 
@@ -2857,12 +3099,14 @@ class _Page(object):
     """Draws one draw.io page (an mxGraphModel) as SVG from the cells' own styles and
     geometry. Pure SVG 1.1 presentation attributes: Word, browsers and librsvg draw it."""
 
-    def __init__(self, model, margin=20, background="#ffffff"):
+    def __init__(self, model, margin=20, background="#ffffff", label_at=None):
         self.model, self.margin, self.background = model, margin, background
+        self.label_at = dict(label_at or {})   # edge id -> where its label is centred (absolute)
         self.cells, self.kids, self.top = {}, {}, []
         self.bb = None
         self._xf = []            # rotations (degrees, cx, cy) around what is being drawn
         self.edge_paths = []
+        self._vsegs, self._hsegs = [], []   # straight pieces of the edges drawn so far (hop finding)
         self._read()
 
     # -- reading -------------------------------------------------------------
@@ -2942,22 +3186,39 @@ class _Page(object):
         return x, y
 
     def box(self, c):
+        """Absolute (x, y, w, h) of a cell. Parents are placed first, walking up without recursion."""
         if c.id in self._box:
             return self._box[c.id]
-        self._box[c.id] = (0.0, 0.0, 0.0, 0.0)  # guards parent loops
+        chain, cur = [], c
+        while cur is not None and cur.id not in self._box:
+            self._box[cur.id] = (0.0, 0.0, 0.0, 0.0)      # guards parent loops
+            chain.append(cur)
+            p = self.cells.get(cur.parent)
+            cur = p if p is not None and p.vertex else None
+        for cell in reversed(chain):
+            self._box[cell.id] = self._place(cell)
+        return self._box[c.id]
+
+    def _place(self, c):
         p = self.cells.get(c.parent)
         if p is not None and p.edge and c.rel:
             # a label child of a line sits at the line's label point (top left corner)
             pts = self._route(p)
             if len(pts) >= 2:
                 lx, ly = self._label_point(pts, c.x, c.y, True, c.off)
-                b = (lx, ly, c.wd, c.ht)
-            else:
-                b = (0.0, 0.0, c.wd, c.ht)
-        else:
-            pbox = self.box(p) if p is not None and p.vertex else None
-            b = _place_geo(c.geo, pbox)
-        self._box[c.id] = b
+                return (lx, ly, c.wd, c.ht)
+            return (0.0, 0.0, c.wd, c.ht)
+        pbox = self._box.get(p.id) if p is not None and p.vertex else None
+        b = _place_geo(c.geo, pbox)
+        if c.rel and pbox is not None:
+            # mxGraphView.updateVertexState: a relative child (a port) turns with its parent
+            alpha = math.radians(_f(p.style.get("rotation"), 0.0))
+            if alpha:
+                pcx, pcy = pbox[0] + pbox[2] / 2.0, pbox[1] + pbox[3] / 2.0
+                dx, dy = b[0] + b[2] / 2.0 - pcx, b[1] + b[3] / 2.0 - pcy
+                nx = pcx + dx * math.cos(alpha) - dy * math.sin(alpha)
+                ny = pcy + dx * math.sin(alpha) + dy * math.cos(alpha)
+                b = (nx - b[2] / 2.0, ny - b[3] / 2.0, b[2], b[3])
         return b
 
     # -- output helpers --------------------------------------------------------
@@ -2987,17 +3248,19 @@ class _Page(object):
         """fill / stroke attributes of a vertex from its style."""
         st = c.style
         a = {}
-        fill = _colour(st.get("fillColor"), fill_default)
-        stroke = _colour(st.get("strokeColor"), "#000000")
+        fill, fa = _colour_a(st.get("fillColor"), fill_default)
+        stroke, sa = _colour_a(st.get("strokeColor"), "#000000")
         a["fill"] = fill or "none"
         a["stroke"] = stroke or "none"
         sw = _f(st.get("strokeWidth"), 1.0)
         if stroke and sw != 1:
             a["stroke-width"] = _n(sw)
-        if fill and _f(st.get("fillOpacity"), 100) < 100:
-            a["fill-opacity"] = _n(_f(st.get("fillOpacity"), 100) / 100.0)
-        if stroke and _f(st.get("strokeOpacity"), 100) < 100:
-            a["stroke-opacity"] = _n(_f(st.get("strokeOpacity"), 100) / 100.0)
+        fo = (fa if fa is not None else 1.0) * min(max(_f(st.get("fillOpacity"), 100), 0.0), 100.0) / 100.0
+        so = (sa if sa is not None else 1.0) * min(max(_f(st.get("strokeOpacity"), 100), 0.0), 100.0) / 100.0
+        if fill and fo < 1.0:
+            a["fill-opacity"] = _n(fo)
+        if stroke and so < 1.0:
+            a["stroke-opacity"] = _n(so)
         if stroke and st.get("dashed") == "1":
             pat = st.get("dashPattern", "3 3").replace(",", " ").split()
             k = 1.0 if st.get("fixDash") == "1" else max(sw, 1.0)
@@ -3015,6 +3278,7 @@ class _Page(object):
         m = self.margin
         x0, y0 = math.floor(self.bb[0] - m), math.floor(self.bb[1] - m)
         w, h = math.ceil(self.bb[2] + m) - x0, math.ceil(self.bb[3] + m) - y0
+        w, h = max(w, 1), max(h, 1)     # an empty or one-dimensional picture still has a viewport
         svg.set("width", "%dpx" % w)
         svg.set("height", "%dpx" % h)
         svg.set("viewBox", "%d %d %d %d" % (x0, y0, w, h))
@@ -3024,18 +3288,23 @@ class _Page(object):
         return svg
 
     def _draw(self, parent, cid, visible):
-        c = self.cells.get(cid)
-        if c is None or not c.visible or not visible:
-            return
-        try:
-            if c.edge:
-                self._edge(parent, c)
-            elif c.vertex:
-                self._vertex(parent, c)
-        except Exception:  # one odd cell must never lose the picture
-            pass
-        for k in self.kids.get(cid, []):
-            self._draw(parent, k, not c.collapsed)
+        """Draw a cell and, in order, everything under it (a stack, not recursion: containers may nest
+        deeper than Python's call stack)."""
+        stack = [(cid, visible)]
+        while stack:
+            cid, visible = stack.pop()
+            c = self.cells.get(cid)
+            if c is None or not c.visible or not visible:
+                continue
+            try:
+                if c.edge:
+                    self._edge(parent, c)
+                elif c.vertex:
+                    self._vertex(parent, c)
+            except Exception:  # one odd cell must never lose the picture
+                pass
+            for k in reversed(self.kids.get(cid, [])):
+                stack.append((k, not c.collapsed))
 
     # -- vertices ----------------------------------------------------------------------
     def _shape_of(self, c):
@@ -3058,8 +3327,10 @@ class _Page(object):
             return "cylinder3"
         if s == "hexagon":
             return "hexagon"
-        if s in ("ellipse", "doubleellipse"):
+        if s == "ellipse":
             return "ellipse"
+        if s == "doubleellipse":
+            return "doubleellipse"
         if s in ("rhombus", "triangle", "swimlane", "text", "group", "line", "label", "note"):
             return s
         return "rect"
@@ -3072,7 +3343,7 @@ class _Page(object):
         cx, cy = x + w / 2.0, y + h / 2.0
         # mxShape: a shape with a direction (or flips) is painted into a turned box; its text keeps
         # the cell's own rotation alone
-        turn, (px, py, pw, ph) = _sv_shape_turn(st, x, y, w, h, rot, is_pool=(shape == "swimlane"))
+        turn, (px, py, pw, ph) = _sv_shape_turn(st, x, y, w, h, rot, is_pool=False)
         rot_tf = "rotate(%s,%s,%s)" % (_fx(rot), _fx(cx), _fx(cy)) if rot else None
         g = self._el(parent, "g")
         pg = self._el(g, "g", transform=turn[1] if turn else rot_tf)
@@ -3081,7 +3352,7 @@ class _Page(object):
         self._xf = [(shape_rot, cx, cy)] if shape_rot else []
         sw = _f(st.get("strokeWidth"), 1.0)
         # draw.io draws on half pixels; an even stroke width is not shifted
-        even = round(sw) % 2 == 0
+        even = round(sw) % 2 == 0 or (st.get("strokeColor") or "").lower() == "none"
         sg = None
         try:
             if st.get("shadow") == "1":
@@ -3119,7 +3390,8 @@ class _Page(object):
 
     def _vertex_body(self, g, c, x, y, w, h, shape):
         st = c.style
-        self._extend(x, y, w, h)
+        grow = max(0.0, _f(st.get("strokeWidth"), 1.0)) / 2.0 if st.get("strokeColor") != "none" else 0.0
+        self._extend(x - grow, y - grow, w + 2 * grow, h + 2 * grow)    # the stroke is half outside
         sg = g
         op = _f(st.get("opacity"), 100)
         if op < 100 and shape not in ("archimate", "template"):
@@ -3155,16 +3427,27 @@ class _Page(object):
             self._hexagon(sg, x, y, w, h, c, a)
         elif shape == "ellipse":
             self._el(sg, "ellipse", cx=x + w / 2, cy=y + h / 2, rx=w / 2, ry=h / 2, **a)
+        elif shape == "doubleellipse":
+            self._el(sg, "ellipse", cx=x + w / 2, cy=y + h / 2, rx=w / 2, ry=h / 2, **a)
+            m = self._ring_margin(c, w, h)
+            if w - 2 * m > 0 and h - 2 * m > 0 and a["stroke"] != "none":
+                ring = {k: v for k, v in a.items() if not k.startswith("fill")}
+                ring["fill"] = "none"
+                self._el(sg, "ellipse", cx=x + w / 2, cy=y + h / 2, rx=w / 2 - m, ry=h / 2 - m, **ring)
+        elif shape == "line":
+            # mxLine: one stroked line through the middle of the box, never a filled outline
+            if a["stroke"] != "none":
+                ln = {k: v for k, v in a.items() if not k.startswith("fill")}
+                ln["fill"] = "none"
+                self._el(sg, "path", d="M %s %s L %s %s" % (_fx(x), _fx(y + h / 2.0), _fx(x + w),
+                                                            _fx(y + h / 2.0)), **ln)
         elif shape == "rhombus":
             self._el(sg, "polygon", points=self._pts([(x + w / 2, y), (x + w, y + h / 2),
                                                      (x + w / 2, y + h), (x, y + h / 2)]), **a)
         elif shape == "triangle":
-            d = st.get("direction", "east")
-            pts = {"east": [(x, y), (x + w, y + h / 2), (x, y + h)],
-                   "west": [(x + w, y), (x, y + h / 2), (x + w, y + h)],
-                   "north": [(x, y + h), (x + w / 2, y), (x + w, y + h)],
-                   "south": [(x, y), (x + w / 2, y + h), (x + w, y)]}.get(d)
-            self._el(sg, "polygon", points=self._pts(pts), **a)
+            # mxTriangle always paints the east-pointing triangle; direction and flips turn the box
+            # (_sv_shape_turn), so applying the direction here again would turn it twice.
+            self._el(sg, "polygon", points=self._pts([(x, y), (x + w, y + h / 2), (x, y + h)]), **a)
         elif shape == "note":
             k = min(max(_f(st.get("size"), 30), 0), w, h)
             self._el(sg, "polygon", points=self._pts([(x, y), (x + w - k, y), (x + w, y + k),
@@ -3175,11 +3458,17 @@ class _Page(object):
                                                       (x + w, y + k)]), **b)
         elif shape == "swimlane":
             self._swimlane(sg, x, y, w, h, c, a, r)
-        elif shape in ("text", "group", "line"):
+        elif shape in ("text", "group"):
             if a["fill"] != "none" or a["stroke"] != "none":
                 self._el(sg, "rect", x=x, y=y, width=w, height=h, **a)
         else:
             self._el(sg, "rect", x=x, y=y, width=w, height=h, rx=r or None, ry=r or None, **a)
+
+    @staticmethod
+    def _ring_margin(c, w, h):
+        """mxDoubleEllipse: the gap between the two rings (also the label's inset)."""
+        st = c.style
+        return _f(st.get("margin"), min(3 + _f(st.get("strokeWidth"), 1.0), min(w / 5.0, h / 5.0)))
 
     def _actor(self, g, x, y, w, h, a):
         """draw.io's UML actor: a head, then one stroked path of body, arms and legs."""
@@ -3308,7 +3597,7 @@ class _Page(object):
         line = dict(a)
         line["fill"] = "none"
         rounded = st.get("rounded") == "1"
-        arc = start * _f(st.get("arcSize"), 15) / 100.0 * 3 if rounded else 0.0
+        arc = min(start, start * _f(st.get("arcSize"), 15) / 100.0 * 3) if rounded else 0.0
 
         def P(*pts):
             return "".join(("M" if i == 0 else "L") + "%s,%s" % (_n(x + px), _n(y + py))
@@ -3390,27 +3679,48 @@ class _Page(object):
                 t = 26 * k
         elif shape == "mobile":
             l = r = 8 if h > w else 24
+        elif shape == "doubleellipse":
+            l = r = t = b = self._ring_margin(c, w, h)
         rx, ry, rw, rh = x, y, w, h
         lp, vlp = st.get("labelPosition", "center"), st.get("verticalLabelPosition", "middle")
+        lw = _f(st.get("labelWidth"), None) if st.get("labelWidth") not in (None, "") else None
+        # mxGraphView.updateVertexLabelOffset: where the label box starts, from labelPosition,
+        # labelWidth and align
+        offx, offy = 0.0, 0.0
         if lp == "right":
-            rx += w
+            offx += w
         elif lp == "left":
-            rx -= w
+            offx -= w if lw is None else lw
+        elif lw is not None:
+            k = {"right": 1.0, "left": 0.0}.get(st.get("align", "center"), 0.5)
+            offx -= (lw - w) * k
         if vlp == "bottom":
-            ry += h
+            offy += h
         elif vlp == "top":
-            ry -= h
+            offy -= h
+        # the geometry's own offset moves the label of a vertex (relative geometry has none)
+        if c.geo is not None and not c.rel:
+            gx, gy = c.off
+            if st.get("horizontal") == "0":     # the offset is turned with the upright label box
+                gx, gy = gy, gx
+            offx, offy = offx + gx, offy + gy
+        rx, ry = rx + offx, ry + offy
         rect = (rx + l, ry + t, rw - l - r, rh - t - b)
+        if lw is not None:
+            rect = (rect[0], rect[1], lw, rect[3])
+        self._label_fixed_width = lw is not None
         rot = None
         if shape == "swimlane":
-            ss = _f(st.get("startSize"), 23)
             if st.get("horizontal") == "0":
-                hx, hy = x + min(ss, w) / 2.0, y + h / 2.0
-                rect = (hx - h / 2.0, hy - min(ss, w) / 2.0, h, min(ss, w))
-                rot = (hx, hy)
+                # draw.io lays a vertical-text label out in the box turned upright, then turns the
+                # result back (mxCellRenderer.getLabelBounds)
+                cx, cy = x + w / 2.0, y + h / 2.0
+                sx, sy, sw_, sh_ = self._swimlane_strip(c, cx - h / 2.0, cy - w / 2.0, h, w, rect)
+                ncx, ncy = cx + (sy + sh_ / 2.0 - cy), cy - (sx + sw_ / 2.0 - cx)
+                rect = (ncx - sh_ / 2.0, ncy - sw_ / 2.0, sh_, sw_)
             else:
-                rect = (x, y, w, min(ss, h))
-        elif st.get("horizontal") == "0":
+                rect = self._swimlane_strip(c, x, y, w, h, rect)
+        if st.get("horizontal") == "0":
             hx, hy = rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0
             rect = (hx - rect[3] / 2.0, hy - rect[2] / 2.0, rect[3], rect[2])
             rot = (hx, hy)
@@ -3424,6 +3734,27 @@ class _Page(object):
             if rot:
                 self._xf.pop()
 
+    @staticmethod
+    def _swimlane_strip(c, x, y, w, h, whole):
+        """mxSwimlane.getLabelBounds: the label sits in the header strip, which direction and the
+        flips move to the other side or turn upright; no header, no strip."""
+        st = c.style
+        title = max(0.0, _f(st.get("startSize"), 23))
+        if title == 0 and st.get("fixedHeader") != "1":
+            return whole
+        d = st.get("direction")
+        fh, fv = _js_is1(st, "flipH", 0), _js_is1(st, "flipV", 0)
+        vertical = d in ("north", "south")
+        horizontal_header = (st.get("horizontal") != "0") == (not vertical)
+        far = d in ("south", "west")
+        fh = (not horizontal_header) and fh != far
+        fv = horizontal_header and fv != far
+        if vertical:
+            title = min(w, title)
+            return ((x + w - title) if (fh or fv) else x, y, title, h)
+        title = min(h, title)
+        return (x, (y + h - title) if (fh or fv) else y, w, title)
+
     def _text_in(self, g, c, lines, rect, html):
         st = c.style
         rx, ry, rw, rh = rect
@@ -3433,7 +3764,8 @@ class _Page(object):
         wrap = st.get("whiteSpace") == "wrap"
         align = st.get("align", "center")
         valign = st.get("verticalAlign", "middle")
-        width = rw - 2 * s - sl - sr + 2
+        fixed = getattr(self, "_label_fixed_width", False)   # labelWidth: the box is the text's width
+        width = rw + 2 - (0 if fixed else 2 * s + sl + sr)
         laid = self._lay(lines, width if wrap else None, align)
         bw = max([ln["w"] for ln in laid] or [0])
         bh = sum(ln["h"] for ln in laid)
@@ -3537,7 +3869,20 @@ class _Page(object):
             return "R"
         return None
 
+    def _visible(self, cid):
+        """mxGraphView.getVisibleTerminal: an end inside a collapsed (or hidden) container is the
+        outermost such container, which is what the edge is drawn to."""
+        c = self.cells.get(cid) if cid else None
+        best, seen = c, 0
+        while c is not None and seen < 10000:
+            if not c.visible or c.collapsed:
+                best = c
+            c = self.cells.get(c.parent)
+            seen += 1
+        return best.id if best is not None and best.vertex else (cid if best is None else None)
+
     def _terminal(self, cid):
+        cid = self._visible(cid)
         c = self.cells.get(cid) if cid else None
         return c if c is not None and c.vertex else None
 
@@ -3589,7 +3934,7 @@ class _Page(object):
 
     def _rstate(self, cid):
         """An end of an edge as draw.io's routers see it (position, size, style), or None."""
-        t = self.cells.get(cid) if cid else None
+        t = self.cells.get(self._visible(cid)) if cid else None
         if t is None or not t.vertex:
             return None
         x, y, w, h = self.box(t)
@@ -3609,11 +3954,11 @@ class _Page(object):
             if c.tp is not None:
                 term["targetPoint"] = (c.tp[0] + ox, c.tp[1] + oy)
             S, T = self._rstate(c.src), self._rstate(c.tgt)
-            if S is not None and S is not None and c.src == c.tgt and not c.pts:
+            if S is not None and self._visible(c.src) == self._visible(c.tgt) and not c.pts:
                 raise NotImplementedError("loop")
             out = _dio_path(_sty(c.mx.get("style")), S, T,
                             [(px + ox, py + oy) for px, py in c.pts], term)
-            if len(out) >= 2:
+            if len(out) >= 2 and all(math.isfinite(a) and math.isfinite(b) for a, b in out):
                 return out
         except (NotImplementedError, KeyError, ValueError, ZeroDivisionError, IndexError,
                 TypeError):
@@ -3729,18 +4074,22 @@ class _Page(object):
         if len(pts) < 2:
             return
         sw = _f(st.get("strokeWidth"), 1.0)
-        stroke = _colour(st.get("strokeColor"), "#000000")
+        stroke, sa = _colour_a(st.get("strokeColor"), "#000000")
         g = self._el(parent, "g")
-        op = _f(st.get("opacity"), 100)
-        if op < 100:
-            g.set("opacity", _n(max(op, 0) / 100.0))
+        # draw.io's canvas multiplies opacity into fill and stroke alpha; strokeOpacity and the
+        # colour's own alpha only touch the stroke. Each primitive carries its own, so no group
+        # opacity (which would also darken where the line and its head overlap).
+        op = min(max(_f(st.get("opacity"), 100), 0.0), 100.0) / 100.0
+        so = op * min(max(_f(st.get("strokeOpacity"), 100), 0.0), 100.0) / 100.0 * (sa if sa is not None else 1.0)
+        fo = op * (sa if sa is not None else 1.0)
         clean = [list(pts[0])]
         for p in pts[1:]:
             if abs(p[0] - clean[-1][0]) > 0.01 or abs(p[1] - clean[-1][1]) > 0.01:
                 clean.append(list(p))
         line = clean if len(clean) >= 2 else [list(p) for p in pts]
+        half = max(0.0, sw) / 2.0 if stroke else 0.0
         for px, py in line:
-            self._extend(px, py)
+            self._extend(px - half, py - half, 2 * half, 2 * half)
         if stroke:
             ea, sa = st.get("endArrow", "classic"), st.get("startArrow", "none")
             es, ss = _f(st.get("endSize"), 6.0), _f(st.get("startSize"), 6.0)
@@ -3761,16 +4110,30 @@ class _Page(object):
             tip_e, tip_s = tuple(line[-1]), tuple(line[0])
             eg = self._el(g, "g", transform="translate(-0.5,-0.5)" if round(sw) % 2 == 0 else None)
             body = self._el(eg, "path", fill="none", stroke=stroke, stroke_width=None if sw == 1 else sw,
+                            stroke_opacity=_n(so) if so < 1.0 else None,
                             stroke_dasharray=_sv_dash(st, sw), stroke_miterlimit=10)
             heads = self._el(eg, "g")
-            ce = _sv_head(None, heads, ea, ef, es, sw, tip_e, unit(line[-1], line[-2]), stroke)
-            cs = _sv_head(None, heads, sa, sf, ss, sw, tip_s, unit(line[0], line[1]), stroke)
+            ce = _sv_head(None, heads, ea, ef, es, sw, tip_e, unit(line[-1], line[-2]), stroke, False,
+                          _colour(st.get("fillColor"), None))
+            cs = _sv_head(None, heads, sa, sf, ss, sw, tip_s, unit(line[0], line[1]), stroke, True,
+                          _colour(st.get("fillColor"), None))
+            for hd in heads.iter():
+                bb = _el_box(hd)
+                if bb:      # an arrowhead can reach far beyond the line's points
+                    g2 = sw / 2.0
+                    self._extend(bb[0] - g2, bb[1] - g2, bb[2] - bb[0] + sw, bb[3] - bb[1] + sw)
+                if hd.get("stroke", "none") != "none" and so < 1.0:
+                    hd.set("stroke-opacity", _n(so))
+                if hd.get("fill", "none") != "none" and fo < 1.0:
+                    hd.set("fill-opacity", _n(fo))
             shorten(len(line) - 1, len(line) - 2, ce)
             shorten(0, 1, cs)
-            hop = _f(st.get("jumpSize"), 5) / 2.0 if st.get("jumpStyle") == "arc" else 0.0
+            hop = _f(st.get("jumpSize"), 6) / 2.0 if st.get("jumpStyle") == "arc" else 0.0
             if st.get("curved") == "1":
                 body.set("d", _curved_path(line))
             elif st.get("rounded", "1") == "1" or hop:
+                # draw.io's stylesheet gives every edge rounded=1 (styles/default.xml, defaultEdge),
+                # so an edge without the key is drawn rounded, not sharp
                 arc = _f(st.get("arcSize"), 20) / 2.0 if st.get("rounded", "1") == "1" else 0.0
                 body.set("d", self._line_d([tuple(p) for p in line], arc, hop) if hop
                          else _sv_rounded_path(line, arc))
@@ -3779,6 +4142,7 @@ class _Page(object):
             if not len(heads):
                 eg.remove(heads)
         self.edge_paths.append(pts)
+        self._index_edge(pts)
         if c.value != "" and st.get("noLabel") != "1":
             self._edge_label(parent, c, pts)
 
@@ -3819,26 +4183,29 @@ class _Page(object):
                 d += "Q%s,%s %s,%s" % (_n(b[0]), _n(b[1]), _n(q[0]), _n(q[1]))
         return d
 
+    def _index_edge(self, pts):
+        """Keep the straight pieces of a drawn edge in two sorted lists, so a later edge finds the
+        ones it crosses without looking at all of them."""
+        for p, q in zip(pts, pts[1:]):
+            if abs(p[0] - q[0]) <= 0.01:
+                bisect.insort(self._vsegs, (p[0], min(p[1], q[1]), max(p[1], q[1])))
+            if abs(p[1] - q[1]) <= 0.01:
+                bisect.insort(self._hsegs, (p[1], min(p[0], q[0]), max(p[0], q[0])))
+
     def _crossings(self, a, b, ux, uy, s0, s1, hop):
         found = []
-        for path in self.edge_paths:
-            for p, q in zip(path, path[1:]):
-                if abs(ux) > 0.5:      # this segment is horizontal; look for vertical ones
-                    if abs(p[0] - q[0]) > 0.01:
-                        continue
-                    cx = p[0]
-                    if min(p[1], q[1]) + 0.01 < a[1] < max(p[1], q[1]) - 0.01:
-                        pos = (cx - a[0]) * ux
-                        if s0 + hop < pos < s1 - hop:
-                            found.append(pos)
-                else:
-                    if abs(p[1] - q[1]) > 0.01:
-                        continue
-                    cy = p[1]
-                    if min(p[0], q[0]) + 0.01 < a[0] < max(p[0], q[0]) - 0.01:
-                        pos = (cy - a[1]) * uy
-                        if s0 + hop < pos < s1 - hop:
-                            found.append(pos)
+        lo, hi = s0 + hop, s1 - hop
+        if hi <= lo:
+            return found
+        horizontal = abs(ux) > 0.5          # then look for vertical pieces, and the other way round
+        index, o, along = (self._vsegs, a[1], a[0]) if horizontal else (self._hsegs, a[0], a[1])
+        u = ux if horizontal else uy
+        k0, k1 = (along + lo, along + hi) if u > 0 else (along - hi, along - lo)
+        i = bisect.bisect_right(index, (k0, float("inf"), float("inf")))
+        j = bisect.bisect_left(index, (k1, float("-inf"), float("-inf")))
+        for key, c0, c1 in index[i:j]:
+            if c0 + 0.01 < o < c1 - 0.01:
+                found.append((key - along) * u)
         found.sort()
         out = []
         for pos in found:
@@ -3941,6 +4308,13 @@ class _Page(object):
             left -= seg
         return (point[0] + nrm[0] * gy + off[0], point[1] + nrm[1] * gy + off[1])
 
+    def _label_centre(self, c, pts):
+        """Where an edge's label is centred: where the caller asked for it (``label_at``), else
+        where draw.io puts it, on the line."""
+        if c.id in self.label_at:
+            return self.label_at[c.id]
+        return self._label_point(pts, c.x, c.y, c.geo is None or c.rel, c.off)
+
     def edge_geometry(self, cid):
         """(points, label box or None) of an edge as the picture draws it."""
         c = self.cells[cid]
@@ -3950,7 +4324,7 @@ class _Page(object):
         self._cur_base_size = base["size"]
         lines = self._lines(c, base)
         if lines and pts:
-            lx, ly = self._label_point(pts, c.x, c.y, c.geo is None or c.rel, c.off)
+            lx, ly = self._label_centre(c, pts)
             width = c.wd + 2 if c.style.get("whiteSpace") == "wrap" and c.wd > 0 else None
             laid = self._lay(lines, width, "center")
             bw = max([ln["w"] for ln in laid] or [0])
@@ -3966,8 +4340,7 @@ class _Page(object):
         if not lines:
             return
         g = self._text_group(g, c)
-        rel = c.geo is None or c.rel
-        lx, ly = self._label_point(pts, c.x, c.y, rel, c.off)
+        lx, ly = self._label_centre(c, pts)
         width = c.wd + 2 if st.get("whiteSpace") == "wrap" and c.wd > 0 else None
         laid = self._lay(lines, width, "center")
         bw = max([ln["w"] for ln in laid] or [0])
@@ -3997,13 +4370,14 @@ def _model_of(mxfile: ET.Element) -> ET.Element:
 
 
 def render(mxfile: ET.Element, *, margin: float = 20.0, background: str | None = "#ffffff",
-           editable: bool = True) -> bytes:
+           editable: bool = True, label_at: dict | None = None) -> bytes:
     """The first page of ``mxfile`` painted as SVG, from the cells' own styles.
 
     With ``editable`` the root's ``content`` attribute carries the whole ``mxfile``,
-    which is draw.io's convention for an editable SVG.
+    which is draw.io's convention for an editable SVG. ``label_at`` maps an edge id to the point its
+    label is centred on in the picture (the file itself places a label on the line).
     """
-    page = _Page(_model_of(mxfile), margin=margin, background=background)
+    page = _Page(_model_of(mxfile), margin=margin, background=background, label_at=label_at)
     svg = page.render()
     if editable:
         svg.set("content", ET.tostring(mxfile, encoding="unicode"))
