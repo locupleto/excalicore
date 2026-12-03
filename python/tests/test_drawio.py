@@ -571,3 +571,112 @@ class TestReviewTwoReproducers(unittest.TestCase):
     def test_unregistered_c4_name_is_a_plain_rectangle(self) -> None:
         svg = self.render(self.v("a", "shape=mxgraph.c4.mobileDeviceContainer2;fillColor=#23a2d9;", 0, 0, 80, 140))
         self.assertEqual(len(re.findall(r"<(?:rect|path|ellipse)", svg.split("<g transform")[1])), 1)
+
+
+class TestReviewThreeReproducers(unittest.TestCase):
+    """The reproducers of the third Codex pass (the class sweeps behind them are in test_drawio_refs)."""
+
+    render = staticmethod(TestReviewTwoReproducers.render)
+    v = staticmethod(TestReviewTwoReproducers.v)
+    e = staticmethod(TestReviewTwoReproducers.e)
+
+    def test_overall_opacity_multiplies_into_each_paint(self) -> None:
+        style = "shape=mxgraph.c4.webBrowserContainer2;strokeColor=#ff0000;fillColor=#0000ff;opacity=50;"
+        svg = self.render(self.v("a", style, 0, 0, 200, 120))
+        body = svg.split("<g transform")[1]
+        self.assertNotIn("<g opacity", body)
+        self.assertIn('fill-opacity="0.5"', body)
+        grouped = self.render(self.v("a", style + "opacityGroup=1;", 0, 0, 200, 120))
+        self.assertIn("<g opacity=\"0.5\"", grouped)
+
+    def test_opacity_reaches_every_painter(self) -> None:
+        for shape in ("rounded=0;", "ellipse;", "rhombus;", "triangle;", "shape=hexagon;", "shape=cylinder3;",
+                      "shape=mxgraph.c4.person2;", "shape=mxgraph.c4.mobileDeviceContainer;", "shape=note;",
+                      "shape=doubleEllipse;", "shape=umlActor;", "swimlane;", "shape=mxgraph.archimate3.application;"):
+            svg = self.render(self.v("a", shape + "opacity=40;fillColor=#0000ff;strokeColor=#ff0000;", 0, 0, 120, 80))
+            body = svg.split("<g transform")[1]
+            self.assertNotIn("<g opacity", body, shape)
+            self.assertIn("opacity=\"0.4\"", body, shape)
+
+    def test_hexagon_sizes(self) -> None:
+        def pts(style):
+            svg = self.render(self.v("a", style, 0, 0, 100, 60))
+            return re.search(r' d="M ?([\d.]+),([\d.]+)L([\d.]+)', svg.replace(" L", "L")) or \
+                re.search(r'points="([\d.]+),([\d.]+) ([\d.]+)', svg)
+        # the first corner is (inset, 0)
+        for style, inset in (("shape=hexagon;fixedSize=1;", 20), ("shape=hexagon;size=0.75;", 75),
+                             ("shape=hexagon;size=2;", 100), ("shape=hexagon;", 25),
+                             ("shape=hexagon;fixedSize=1;size=80;", 50)):
+            m = pts(style)
+            self.assertIsNotNone(m, style)
+            self.assertEqual(float(m.group(1)), inset, style)
+
+    def test_overflow_hidden_leaves_out_what_does_not_fit(self) -> None:
+        label = "one&lt;br&gt;two&lt;br&gt;three&lt;br&gt;four&lt;br&gt;five"
+        style = "html=1;whiteSpace=wrap;rounded=0;"
+        hidden = self.render(self.v("a", style + "overflow=hidden;", 0, 0, 100, 30, val=label))
+        shown = self.render(self.v("a", style + "overflow=visible;", 0, 0, 100, 30, val=label))
+        ys = lambda svg: [float(y) for y in re.findall(r"<text[^>]* y=\"(-?[\d.]+)\"", svg)]
+        self.assertEqual(len(ys(shown)), 5)
+        self.assertLess(len(ys(hidden)), 5)
+        self.assertTrue(all(0 <= y <= 30.5 for y in ys(hidden)), ys(hidden))
+        self.assertNotIn("clipPath", hidden)             # Word cannot be trusted with one
+
+    def test_overflow_hidden_shortens_a_line_that_is_too_wide(self) -> None:
+        svg = self.render(self.v("a", "html=0;rounded=0;overflow=hidden;", 0, 0, 60, 30, val="A very long unwrapped label"))
+        t = re.search(r"<text[^>]*>([^<]*)</text>", svg).group(1)
+        self.assertTrue(0 < len(t) < len("A very long unwrapped label"), t)
+
+    def test_edge_label_alignment_and_spacing(self) -> None:
+        def anchor_x(style):
+            svg = self.render('<mxCell id="e" value="Some longer edge label" style="html=0;endArrow=none;%s" edge="1" parent="1">'
+                              '<mxGeometry relative="1" as="geometry"><mxPoint x="0" y="0" as="sourcePoint"/>'
+                              '<mxPoint x="200" y="0" as="targetPoint"/></mxGeometry></mxCell>' % style)
+            m = re.search(r'<text x="([\d.-]+)" y="([\d.-]+)" text-anchor="(\w+)"', svg)
+            return float(m.group(1)), m.group(3)
+        self.assertEqual(anchor_x("align=left;")[1], "start")
+        self.assertEqual(anchor_x("align=right;")[1], "end")
+        self.assertEqual(anchor_x("")[1], "middle")
+        self.assertEqual(anchor_x("align=left;spacingLeft=12;")[0], anchor_x("align=left;")[0] + 12)
+
+    def test_plain_text_label_wraps_like_draw_io(self) -> None:
+        # draw.io wraps html=0 text when whiteSpace=wrap (its export draws it in a foreignObject): this is
+        # what the reference export of such a cell shows, so the plain-text label wraps here too
+        svg = self.render(self.v("a", "html=0;whiteSpace=wrap;rounded=0;", 0, 0, 100, 60, val="Alpha Bravo Charlie"))
+        self.assertEqual(len(re.findall(r"<text", svg)), 2)
+
+    def test_label_background_and_border_keep_their_alpha(self) -> None:
+        svg = self.render(self.v("a", "rounded=0;labelBackgroundColor=#ff000040;labelBorderColor=rgba(0,0,255,0.2);",
+                                 0, 0, 100, 40, val="Hi"))
+        rects = re.findall(r"<rect[^>]*>", svg)
+        self.assertTrue(any('fill="#ff0000"' in r and 'fill-opacity="0.25"' in r for r in rects), rects)
+        self.assertTrue(any('stroke="#0000ff"' in r and 'stroke-opacity="0.2"' in r for r in rects), rects)
+        edge = self.render('<mxCell id="e" value="Hi" style="html=0;endArrow=none;labelBackgroundColor=#ff000040;" edge="1" parent="1">'
+                           '<mxGeometry relative="1" as="geometry"><mxPoint x="0" y="0" as="sourcePoint"/>'
+                           '<mxPoint x="100" y="0" as="targetPoint"/></mxGeometry></mxCell>')
+        self.assertIn('fill-opacity="0.25"', edge)
+
+    def test_named_styles_add_their_defaults(self) -> None:
+        svg = self.render(self.v("a", "swimlane;html=0;", 0, 0, 100, 60, val="Lane"))
+        self.assertIn('font-weight="bold"', svg)
+        svg = self.render(self.v("a", "text;html=0;", 0, 0, 100, 60, val="Left"))
+        self.assertIn('text-anchor="start"', svg)
+
+    def test_malformed_numbers_never_drop_the_cell(self) -> None:
+        svg = self.render(self.v("a", "rounded=0;strokeWidth=-2;fillColor=rgb(.,0,0);dashed=1;dashPattern=-2 3;", 0, 0, 50, 30, val="x"))
+        self.assertIn("<rect", svg)
+        self.assertIn(">x<", svg)
+        self.assertNotRegex(svg, r'stroke-width="-')
+        self.assertNotRegex(svg, r'stroke-dasharray="[^"]*-')
+        edge = self.render('<mxCell id="e" style="dashed=1;dashPattern=-2 3;strokeWidth=-3;" edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
+                           '<mxPoint x="0" y="0" as="sourcePoint"/><mxPoint x="100" y="0" as="targetPoint"/></mxGeometry></mxCell>')
+        self.assertNotRegex(edge, r'(stroke-width|stroke-dasharray)="[^"]*-')
+
+    def test_malformed_trees_terminate(self) -> None:
+        import time
+        t0 = time.time()
+        svg = self.render(self.v("1", "rounded=0;", 0, 0, 50, 30, parent="1"))      # a cell that is its own parent
+        svg2 = self.render(self.v("a", "rounded=0;", 0, 0, 5, 5, parent="b") + self.v("b", "rounded=0;", 0, 0, 5, 5, parent="a"))
+        self.assertLess(time.time() - t0, 5)
+        self.assertIn("<svg", svg)
+        self.assertIn("<svg", svg2)

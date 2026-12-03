@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from excalicore import drawio_svg
+from excalicore.drawio_svg import _BASE, _LINE
 
 REFS = Path(__file__).resolve().parents[2] / "corpus" / "drawio" / "refs"
 NS = "{http://www.w3.org/2000/svg}"
@@ -239,8 +240,10 @@ def primitives(svg_text: str):
     def prim(el, tag, m, depth, op):
         fp = _paint(el.get("fill"), "#000000")
         sp = _paint(el.get("stroke"), "none")
-        fo = float(el.get("fill-opacity", 1)) * fp[1] * op
-        so = float(el.get("stroke-opacity", 1)) * sp[1] * op
+        # opacity of an enclosing group stays a separate attribute (a compositing boundary): a layer
+        # at 50 % and two paints at 50 % look different where the paints overlap
+        fo = float(el.get("fill-opacity", 1)) * fp[1]
+        so = float(el.get("stroke-opacity", 1)) * sp[1]
         fill, stroke = fp[0], sp[0]
         if fill == "none" and stroke == "none":
             return                                  # an invisible hit area
@@ -284,7 +287,7 @@ def primitives(svg_text: str):
         out.append(Prim(pts, {
             "fill": fill, "fo": round(fo, 2) if fill != "none" else 1.0,
             "stroke": stroke, "so": round(so, 2) if stroke != "none" else 1.0,
-            "sw": round(sw, 2), "dash": dash if stroke != "none" else (),
+            "sw": round(sw, 2), "dash": dash if stroke != "none" else (), "grp": round(op, 2),
         }, tag))
     walk(root, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, 1.0)
     return _join_fill_and_outline(out)
@@ -373,10 +376,13 @@ def match(want, got):
 
 
 def texts(svg_text: str):
-    """[(string, x, y, anchor, size, fill, fill-opacity)] of every <text> element, document order,
-    with the inheritable attributes resolved from ancestors. Positions in page coordinates."""
+    """[(string, x, y, anchor, size, fill, fill-opacity, weight, family, decoration, style, turn)] of
+    every <text> element, document order, with the inheritable attributes resolved from ancestors.
+    Positions are in page coordinates, ``turn`` is the rotation of the text in degrees."""
     root = ET.fromstring(svg_text)
     out = []
+    keys = ("fill", "font-size", "text-anchor", "fill-opacity", "font-weight", "font-family",
+            "text-decoration", "font-style")
 
     def walk(el, m, inh):
         tag = el.tag.replace(NS, "")
@@ -384,7 +390,7 @@ def texts(svg_text: str):
             return
         m = _compose(m, _mat(el.get("transform")))
         inh = dict(inh)
-        for k in ("fill", "font-size", "text-anchor", "fill-opacity", "font-weight"):
+        for k in keys:
             if el.get(k) is not None:
                 inh[k] = el.get(k)
         if tag == "text":
@@ -392,13 +398,49 @@ def texts(svg_text: str):
             if s:
                 x, y = _apply(m, (float(el.get("x", 0)), float(el.get("y", 0))))
                 fill, fa = _paint(inh.get("fill"), "#000000")
+                fam = inh.get("font-family", "").split(",")[0].strip("'\" ").lower()
                 out.append((s, x, y, inh.get("text-anchor", "start"),
                             float(re.sub(r"[a-z]+$", "", inh.get("font-size", "16"))), fill,
-                            round(float(inh.get("fill-opacity", 1)) * fa, 2)))
+                            round(float(inh.get("fill-opacity", 1)) * fa, 2),
+                            "bold" if inh.get("font-weight") in ("bold", "700") else "normal",
+                            fam, inh.get("text-decoration", "none"), inh.get("font-style", "normal"),
+                            round(math.degrees(math.atan2(m[1], m[0])) % 360, 1)))
             return
         for ch in el:
             walk(ch, m, inh)
     walk(root, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], {})
+    return out
+
+
+def _clipped_texts(svg_text: str):
+    """[(index into texts(), clip rect (x, y, w, h) or None, baseline y)] for the text elements of an
+    export, in document order, rect and baseline in the same coordinates; the rect is None for a group
+    that is turned."""
+    root = ET.fromstring(svg_text)
+    rects = {}
+    for cp in root.iter(NS + "clipPath"):
+        r = cp.find(NS + "rect")
+        rects[cp.get("id")] = tuple(float(r.get(k)) for k in ("x", "y", "width", "height"))
+    out = []
+    n = [0]
+
+    def walk(el, clip, turned):
+        tag = el.tag.replace(NS, "")
+        if tag in ("switch", "foreignObject", "defs", "style"):
+            return
+        cp = el.get("clip-path")
+        if cp:
+            clip = rects.get(re.search(r"#([^)]*)\)", cp).group(1))
+        if el.get("transform") and "rotate" in el.get("transform"):
+            turned = True
+        if tag == "text":
+            if "".join(el.itertext()).strip():
+                out.append((n[0], None if turned else clip, float(el.get("y", 0))))
+                n[0] += 1
+            return
+        for ch in el:
+            walk(ch, clip, turned)
+    walk(root, None, False)
     return out
 
 
@@ -413,17 +455,27 @@ def _read(name):
 
 
 class TestAgainstDrawIo(unittest.TestCase):
-    def check(self, name: str, known_missing=None, known_extra=None, ordered=True) -> None:
+    def check(self, name: str, known_missing=None, known_extra=None, ordered=True, label_boxes=None) -> None:
         """known_missing / known_extra: {index: reason} of primitives we are known to draw differently
-        (index into the export's / our list); every other one must match."""
+        (index into the export's / our list); every other one must match, in painting order.
+        label_boxes: {index: ((w, h) of draw.io's, (w, h) of ours)} for the filled box behind a label,
+        whose size comes from a browser's text metrics (about 0.8 px higher, a few tenths wider than
+        our own measure): each must be the same box, in the same place and paint, with exactly these
+        two sizes, and it is then compared like any other primitive."""
         ours_svg, ref_svg = _read(name)
         o = primitives(ours_svg)
         r = primitives(ref_svg)
-        ox, oy = (min(p.box[0] for p in o), min(p.box[1] for p in o))
-        rx, ry = (min(p.box[0] for p in r), min(p.box[1] for p in r))
         o, _ = _anchor(o)
         r, _ = _anchor(r)
         self.assertGreater(len(r), 0)
+        for i, (rd, od) in (label_boxes or {}).items():
+            def dims(p):
+                return (round(p.box[2] - p.box[0], 1), round(p.box[3] - p.box[1], 1))
+            self.assertEqual(dims(r[i]), rd, f"{name}: box {i} of draw.io's")
+            hits = [j for j, p in enumerate(o) if p.attrs == r[i].attrs and dims(p) == od
+                    and abs(p.box[0] - r[i].box[0]) <= 1.5 and abs(p.box[1] - r[i].box[1]) <= 1.5]
+            self.assertEqual(len(hits), 1, f"{name}: our box for {i}")
+            o[hits[0]] = r[i]
         missing, extra, order_ok = match(r, o)
         km, ke = known_missing or {}, known_extra or {}
         unexpected = [r[i].label() for i in missing if i not in km]
@@ -432,7 +484,8 @@ class TestAgainstDrawIo(unittest.TestCase):
         self.assertEqual(stale, [], f"{name}: allowance for primitives that now match")
         unexpected = [o[j].label() for j in extra if j not in ke]
         self.assertEqual(unexpected, [], f"{name}: we draw these, draw.io does not")
-        if ordered and not (km or ke):
+        # the order of everything that matched is checked whatever else is allowed
+        if ordered:
             self.assertTrue(order_ok, f"{name}: painting order differs from draw.io's")
 
     def check_text(self, name: str) -> None:
@@ -455,6 +508,11 @@ class TestAgainstDrawIo(unittest.TestCase):
             self.assertAlmostEqual(a[4], b[4], delta=0.6, msg=where + " size")
             self.assertEqual(a[5], b[5], where + " colour")
             self.assertAlmostEqual(a[6], b[6], places=2, msg=where + " alpha")
+            self.assertEqual(a[7], b[7], where + " weight")
+            self.assertEqual(a[8], b[8], where + " family")
+            self.assertEqual(a[9], b[9], where + " decoration")
+            self.assertEqual(a[10], b[10], where + " style")
+            self.assertAlmostEqual(a[11], b[11], delta=0.2, msg=where + " turn")
 
     def test_every_reference_is_covered(self) -> None:
         names = {p.name[:-len(".ref.svg")] for p in REFS.glob("*.ref.svg")}
@@ -542,12 +600,62 @@ class TestAgainstDrawIo(unittest.TestCase):
     def test_rounded_triangles_and_swimlane_arcs(self) -> None:
         self.check("rounded-polygons")
 
+    # The box behind a label is sized from a browser's text metrics: a little higher (14 against 13.2)
+    # and a few tenths wider or narrower than our own measure. Same place, same paint, these sizes.
+    LABEL_BOXES = {
+        "labels": {51: ((28.0, 14.0), (27.7, 13.2))},
+        "named-styles": {2: ((53.0, 15.0), (52.7, 14.4))},
+        "edge-labels": {i: ((63.0, 14.0), (63.2, 13.2)) for i in (1, 3, 5, 7, 9, 11, 13, 15, 17, 19)}
+        | {21: ((91.0, 18.0), (91.5, 16.8)), 23: ((68.0, 14.0), (69.3, 13.2)),
+           25: ((69.0, 14.0), (69.3, 13.2)), 29: ((69.0, 14.0), (69.3, 13.2))},
+    }
+
     def test_labels(self) -> None:
-        # the white box behind an edge label is sized from a browser's text metrics (28 x 14 for "Edge")
-        # where we measure 27.6 x 13.2: same place, same paint, sub-pixel different size
-        bg = {51: "label background sized by browser text metrics"}
-        self.check("labels", known_missing=bg, known_extra=bg)
+        self.check("labels", label_boxes=self.LABEL_BOXES["labels"])
         self.check_text("labels")
+
+    def test_edge_label_alignment_and_spacing(self) -> None:
+        # index 27 is Courier New, which has the width of a monospace font in a browser (88 px against
+        # the 69.3 px we measure with Helvetica's widths)
+        self.check("edge-labels", label_boxes=self.LABEL_BOXES["edge-labels"],
+                   known_missing={27: "Courier New text width"}, known_extra={27: "Courier New text width"})
+        self.check_text("edge-labels")
+
+    def test_overflow_hidden_clips_where_draw_io_clips(self) -> None:
+        """draw.io clips the label with a clipPath; Word cannot be trusted with one, so we leave out
+        every line that is not wholly inside the clip rectangle draw.io uses and shorten the ones that
+        are too wide. What we do draw is where draw.io draws it; what we leave out is not wholly inside."""
+        self.check("overflow")
+        ours_svg, ref_svg = _read("overflow")
+        o, r = texts(ours_svg), texts(ref_svg)
+        clips = _clipped_texts(ref_svg)                     # [(text index, clip rect)]
+        self.assertGreater(len(clips), 5)
+        ox = min(p.box[0] for p in primitives(ours_svg))
+        oy = min(p.box[1] for p in primitives(ours_svg))
+        rx = min(p.box[0] for p in primitives(ref_svg))
+        ry = min(p.box[1] for p in primitives(ref_svg))
+        j = 0
+        for i, (_, rect, base_y) in enumerate(clips):
+            t = r[i]
+            fits = rect is not None and (base_y - _BASE * t[4] >= rect[1] - 0.6
+                                         and base_y - _BASE * t[4] + round(_LINE * t[4]) <= rect[1] + rect[3] + 0.6)
+            kept = j < len(o) and o[j][0] == t[0] and abs((o[j][2] - oy) - (t[2] - ry)) <= TEXT_TOL
+            if kept:
+                self.assertLessEqual(abs((o[j][1] - ox) - (t[1] - rx)) if o[j][3] == t[3] else 0, TEXT_TOL + 6)
+                j += 1
+            elif rect is not None:
+                self.assertFalse(fits, f"overflow: {t[0]!r} lies inside draw.io's clip and we left it out")
+        self.assertEqual(j, len(o), "overflow: lines we draw that draw.io does not")
+
+    def test_overall_opacity_is_per_paint_unless_opacity_group(self) -> None:
+        self.check("opacity")
+
+    def test_named_styles(self) -> None:
+        self.check("named-styles", label_boxes=self.LABEL_BOXES["named-styles"])
+        self.check_text("named-styles")
+
+    def test_hexagon_sizes_and_perimeters(self) -> None:
+        self.check("hexagons")
 
 
 if __name__ == "__main__":

@@ -114,7 +114,8 @@ def _f(v, default=0.0):
 
 
 _HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z")
-_RGB_RE = re.compile(r"rgba?\(\s*([\d.]+%?)[\s,]+([\d.]+%?)[\s,]+([\d.]+%?)(?:[\s,/]+([\d.]+%?))?\s*\)\Z", re.I)
+_N = r"(?:\d+\.?\d*|\.\d+)%?"
+_RGB_RE = re.compile(r"rgba?\(\s*(" + _N + r")[\s,]+(" + _N + r")[\s,]+(" + _N + r")(?:[\s,/]+(" + _N + r"))?\s*\)\Z", re.I)
 
 
 def _colour_a(v, default=None):
@@ -383,36 +384,62 @@ def _family(name):
 
 
 def _poly_path(pts, r, close=True):
-    """A path through pts with corners cut by a quadratic curve of reach r."""
-    n = len(pts)
-    segs = []
-    for i in range(n):
-        v, p, q = pts[i], pts[i - 1], pts[(i + 1) % n]
-        if r <= 0 or (not close and i in (0, n - 1)):
-            segs.append((v, v, v))
-            continue
-        d1, d2 = math.hypot(p[0] - v[0], p[1] - v[1]), math.hypot(q[0] - v[0], q[1] - v[1])
-        k1, k2 = min(r, d1 / 2.0), min(r, d2 / 2.0)
-        a = (v[0] + (p[0] - v[0]) * k1 / d1, v[1] + (p[1] - v[1]) * k1 / d1) if d1 else v
-        b = (v[0] + (q[0] - v[0]) * k2 / d2, v[1] + (q[1] - v[1]) * k2 / d2) if d2 else v
-        segs.append((a, v, b))
-    d = "M%s,%s" % (_n(segs[0][2][0]), _n(segs[0][2][1]))
-    for i in range(1, n + (0 if not close else 0)):
-        a, v, b = segs[i]
-        d += "L%s,%s" % (_n(a[0]), _n(a[1]))
-        if a != b:
-            d += "Q%s,%s %s,%s" % (_n(v[0]), _n(v[1]), _n(b[0]), _n(b[1]))
+    """mxShape.addPoints: a path through pts with rounded corners (quadratic curves of reach r),
+    ported with its quirks: a closed path starts at the middle of its last side, so the first corner's
+    incoming reach is at most a quarter of that side."""
+    pts = [tuple(p) for p in pts]
+    if r <= 0 or len(pts) < 3:
+        return "M" + "L".join("%s,%s" % (_n(px), _n(py)) for px, py in pts) + ("Z" if close else "")
+    last = pts[-1]
+    b = list(pts)
     if close:
-        a, v, b = segs[0]
-        d += "L%s,%s" % (_n(a[0]), _n(a[1]))
-        if a != b:
-            d += "Q%s,%s %s,%s" % (_n(v[0]), _n(v[1]), _n(b[0]), _n(b[1]))
-        d += "Z"
-    return d
+        b.insert(0, ((last[0] + b[0][0]) / 2.0, (last[1] + b[0][1]) / 2.0))
+    n_b = len(b)
+    cur = b[0]
+    d = ["M%s,%s" % (_n(cur[0]), _n(cur[1]))]
+    k = 1
+    end = n_b if close else n_b - 1
+    while k < end:
+        g = b[k % n_b]
+        mx, my = cur[0] - g[0], cur[1] - g[1]
+        if mx != 0 or my != 0:
+            n = math.hypot(mx, my)
+            q = min(r, n / 2.0) / n
+            d.append("L%s,%s" % (_n(g[0] + mx * q), _n(g[1] + my * q)))
+            nxt = b[(k + 1) % n_b]
+            while k < n_b - 2 and round(nxt[0] - g[0] + 1e-9) == 0 and round(nxt[1] - g[1] + 1e-9) == 0:
+                nxt = b[(k + 2) % n_b]
+                k += 1
+            mx, my = nxt[0] - g[0], nxt[1] - g[1]
+            n = max(1.0, math.hypot(mx, my))
+            q = min(r, n / 2.0) / n
+            ex, ey = g[0] + mx * q, g[1] + my * q
+            d.append("Q%s,%s %s,%s" % (_n(g[0]), _n(g[1]), _n(ex), _n(ey)))
+            g = (ex, ey)
+        else:
+            d.append("L%s,%s" % (_n(g[0]), _n(g[1])))
+        cur = g
+        k += 1
+    d.append("Z" if close else "L%s,%s" % (_n(last[0]), _n(last[1])))
+    return "".join(d)
+
+
+# draw.io's default stylesheet (styles/default.xml): what a bare named style in a cell's style adds,
+# apart from `shape` and `perimeter`, which the shape tables below know
+_NAMED_STYLES = {
+    "text": {"align": "left", "verticalAlign": "top"},
+    "label": {"fontStyle": "1", "align": "left", "verticalAlign": "middle", "spacing": "2",
+              "spacingLeft": "52", "rounded": "1"},
+    "swimlane": {"fontSize": "12", "fontStyle": "1", "startSize": "23"},
+    "group": {"verticalAlign": "top"},
+    "line": {"strokeWidth": "4", "verticalAlign": "top", "spacingTop": "8", "labelBackgroundColor": "default"},
+    "image": {"verticalAlign": "top", "verticalLabelPosition": "bottom", "labelBackgroundColor": "default"},
+}
 
 
 def _stylemap(style):
     d = {}
+    named = []
     for part in (style or "").split(";"):
         part = part.strip()
         if not part:
@@ -422,13 +449,29 @@ def _stylemap(style):
             d[k.strip()] = v.strip()
         else:
             d.setdefault("_base", part)
+            named.append(part)
+    for part in named:
+        for k, v in _NAMED_STYLES.get(part, {}).items():
+            d.setdefault(k, v)
+    # numbers SVG cannot hold are ignored (the cell keeps its default), never dropped or emitted
+    for k in ("strokeWidth", "fontSize"):
+        if k in d and not (_f(d[k], -1.0) >= 0.0 and d[k] != ""):
+            del d[k]
+    if "dashPattern" in d:
+        toks = [t for t in re.split(r"[\s,]+", d["dashPattern"]) if _f(t, -1.0) >= 0.0 and t != ""]
+        if toks and any(_f(t) > 0 for t in toks):
+            d["dashPattern"] = " ".join(toks)
+        else:
+            del d["dashPattern"]
     return d
 
 
 
 
 def _sty(style):
-    return dict(p.split("=", 1) for p in (style or "").split(";") if "=" in p)
+    d = _stylemap(style)
+    d.pop("_base", None)
+    return d
 
 
 def _place_geo(g, pbox):
@@ -3290,8 +3333,8 @@ class _ArchimateBrush(object):
                 at = 'fill="%s" stroke="%s" stroke-width="%s"' % (f, ink, _n(width))
             else:
                 at = 'fill="%s" stroke="none"' % f
-            fo = (pt.get("fop") if pt.get("fop") is not None else 1.0) * pt.get("falpha", 1.0)
-            so = (pt.get("sop") if pt.get("sop") is not None else 1.0) * pt.get("salpha", 1.0)
+            fo = (pt.get("fop") if pt.get("fop") is not None else 1.0) * pt.get("falpha", 1.0) * pt["alpha"]
+            so = (pt.get("sop") if pt.get("sop") is not None else 1.0) * pt.get("salpha", 1.0) * pt["alpha"]
             if fo < 0.999 and f != "none":
                 at += ' fill-opacity="%s"' % _n(fo)
             if so < 0.999 and inked:
@@ -3306,10 +3349,7 @@ class _ArchimateBrush(object):
             else:
                 out.append('<path d="%s" %s/>' % (data, at))
         tr = "translate(%s %s)" % (_n(ox), _n(oy)) + (" rotate(%s)" % _n(rot) if rot is not None else "")
-        if pt["alpha"] < 0.999:
-            self.out.append('<g transform="%s" opacity="%s">%s</g>' % (tr, _n(pt["alpha"]), "".join(out)))
-        else:
-            self.out.append('<g transform="%s">%s</g>' % (tr, "".join(out)))
+        self.out.append('<g transform="%s">%s</g>' % (tr, "".join(out)))
 
     def _tech_box(self, c, x, y, w, h, pt):
         a = self._a(pt)
@@ -3544,6 +3584,7 @@ class _Page(object):
             else:
                 self.kids.setdefault(c.parent, []).append(c.id)
         self._box = {}
+        self._done = set()
         for c in self.cells.values():
             if c.subst and c.value:
                 c.value = self._placeholders(c)
@@ -3679,11 +3720,13 @@ class _Page(object):
         """Draw a cell and, in order, everything under it (a stack, not recursion: containers may nest
         deeper than Python's call stack)."""
         stack = [(cid, visible)]
+        done = self._done
         while stack:
             cid, visible = stack.pop()
             c = self.cells.get(cid)
-            if c is None or not c.visible or not visible:
+            if c is None or cid in done or not c.visible or not visible:
                 continue
+            done.add(cid)          # a cell is drawn once, whatever a malformed tree says of its parents
             try:
                 if c.edge:
                     self._edge(parent, c)
@@ -3759,8 +3802,9 @@ class _Page(object):
         (shadowBlur, 2 in draw.io): a hard-edged copy about a pixel wider than the blurred one."""
         st = c.style
         dx, dy = _f(st.get("shadowOffsetX"), 2.0), _f(st.get("shadowOffsetY"), 3.0)
-        colour = _colour(st.get("shadowColor"), "#000000") or "#000000"
-        alpha = min(max(_f(st.get("shadowOpacity"), 25.0), 0.0), 100.0) / 100.0
+        colour, ca = _colour_a(st.get("shadowColor"), "#000000")
+        colour = colour or "#000000"
+        alpha = min(max(_f(st.get("shadowOpacity"), 25.0), 0.0), 100.0) / 100.0 * (ca if ca is not None else 1.0)
         off = -0.5 if even else 0.0
         tg = self._el(g, "g", transform="translate(%s,%s)" % (_fx(dx + off), _fx(dy + off)))
         self._vertex_body(tg, c, x, y, w, h, shape)
@@ -3777,12 +3821,33 @@ class _Page(object):
                 e.attrib.pop("opacity")
 
     def _vertex_body(self, g, c, x, y, w, h, shape):
+        """The shape's painting. draw.io multiplies the overall ``opacity`` into every fill and every
+        stroke (mxSvgCanvas2D); only ``opacityGroup=1`` composites the finished shape as one layer."""
+        st = c.style
+        op = _f(st.get("opacity"), 100)
+        if op >= 100 or shape in ("archimate", "template") or st.get("opacityGroup") == "1":
+            return self._vertex_paint(g, c, x, y, w, h, shape)
+        tmp = self._el(g, "g")
+        self._vertex_paint(tmp, c, x, y, w, h, shape)
+        alpha = min(max(op, 0.0), 100.0) / 100.0
+        for e in tmp.iter():
+            if e is tmp:
+                continue
+            for k in ("fill", "stroke"):
+                v = e.get(k)
+                if v is not None and v != "none":
+                    e.set(k + "-opacity", _n(alpha * float(e.get(k + "-opacity", "1"))))
+        g.remove(tmp)
+        for ch in list(tmp):
+            g.append(ch)
+
+    def _vertex_paint(self, g, c, x, y, w, h, shape):
         st = c.style
         grow = max(0.0, _f(st.get("strokeWidth"), 1.0)) / 2.0 if st.get("strokeColor") != "none" else 0.0
         self._extend(x - grow, y - grow, w + 2 * grow, h + 2 * grow)    # the stroke is half outside
         sg = g
         op = _f(st.get("opacity"), 100)
-        if op < 100 and shape not in ("archimate", "template"):
+        if op < 100 and st.get("opacityGroup") == "1" and shape not in ("archimate", "template"):
             sg = self._el(g, "g", opacity=_n(max(op, 0) / 100.0))
         fill_default = "none" if shape in ("text", "group", "line") else "#ffffff"
         a = self._paint(c, fill_default)
@@ -3882,6 +3947,9 @@ class _Page(object):
         brush = _ArchimateBrush(st, {st["_base"]} if "_base" in st else set())
         shape = st.get("shape", "")
         pt = brush._paint(brush)
+        layer = pt["alpha"] if st.get("opacityGroup") == "1" and pt["alpha"] < 0.999 else None
+        if layer is not None:
+            pt["alpha"] = 1.0       # opacityGroup=1: the whole shape is one layer, not per paint
         if shape == "mxgraph.archimate3.application":
             brush._archimate_box(brush, x, y, w, h, pt)
         elif shape == "mxgraph.archimate3.tech":
@@ -3889,6 +3957,8 @@ class _Page(object):
         else:
             brush._full_shape(shape.split(".")[-1], brush, x, y, w, h, pt)
         frag = ET.fromstring("<g>%s</g>" % "".join(brush.out))
+        if layer is not None:
+            g = ET.SubElement(g, "g", opacity=_n(layer))
         for child in frag:
             g.append(child)
 
@@ -4019,9 +4089,12 @@ class _Page(object):
 
     def _hexagon(self, g, x, y, w, h, c, a):
         st = c.style
-        s = _f(st.get("size"), 25 if st.get("fixedSize") == "1" else 0.25)
-        s = s if st.get("fixedSize") == "1" else (s * w if s <= 1 else s)
-        s = min(max(s, 0), w / 2.0)
+        # HexagonShape.redrawPath: a fixed inset (default 20, at most half the width) or a fraction
+        # of the width (default .25, clamped to 0..1: the points may pass the middle)
+        if st.get("fixedSize", "0") != "0":
+            s = max(0.0, min(w / 2.0, _f(st.get("size"), 20.0)))
+        else:
+            s = w * max(0.0, min(1.0, _f(st.get("size"), 0.25)))
         pts = [(x + s, y), (x + w - s, y), (x + w, y + h / 2), (x + w - s, y + h),
                (x + s, y + h), (x, y + h / 2)]
         r = 0.0
@@ -4173,6 +4246,7 @@ class _Page(object):
         if lw is not None:
             rect = (rect[0], rect[1], lw, rect[3])
         self._label_fixed_width = lw is not None
+        self._label_outside = (lp in ("left", "right") or lw is not None, vlp in ("top", "bottom"))
         rot = None
         if shape == "swimlane":
             if st.get("horizontal") == "0":
@@ -4219,17 +4293,21 @@ class _Page(object):
         title = min(h, title)
         return (x, (y + h - title) if (fh or fv) else y, w, title)
 
-    def _text_in(self, g, c, lines, rect, html):
+    def _text_in(self, g, c, lines, rect, html, edge_width=None):
+        """Lay out and draw a label in ``rect``. An edge label has no box: ``rect`` is the point it hangs
+        from (zero size) and ``edge_width`` the width it wraps at (None: it does not wrap)."""
         st = c.style
         rx, ry, rw, rh = rect
         s = _f(st.get("spacing"), 2)
         sl, sr = _f(st.get("spacingLeft")), _f(st.get("spacingRight"))
         sT, sB = _f(st.get("spacingTop")), _f(st.get("spacingBottom"))
-        wrap = st.get("whiteSpace") == "wrap"
+        wrap = st.get("whiteSpace") == "wrap" if edge_width is None else True
         align = st.get("align", "center")
         valign = st.get("verticalAlign", "middle")
         fixed = getattr(self, "_label_fixed_width", False)   # labelWidth: the box is the text's width
         width = rw + 2 - (0 if fixed else 2 * s + sl + sr)
+        if edge_width is not None:
+            width = edge_width
         laid = self._lay(lines, width if wrap else None, align)
         bw = max([ln["w"] for ln in laid] or [0])
         bh = sum(ln["h"] for ln in laid)
@@ -4239,15 +4317,34 @@ class _Page(object):
             left = rx + rw - s - sr - bw
         else:
             left = rx + rw / 2.0 + (sl - sr) / 2.0 - bw / 2.0
+        # mxSvgCanvas2D.plainText: a clipped label is centred or bottom-aligned by the smaller of its
+        # height and the box's, so text taller than the box starts at the box's top edge
+        d_in = rh - 2 * s - sT - sB + (1 if valign == "bottom" else 0)
+        bh_v = min(bh, d_in) if st.get("overflow") == "hidden" and d_in > 0 and not c.edge else bh
         if valign == "top":
             top = ry + s + 5 + sT
         elif valign == "bottom":
-            top = ry + rh - s - 1 - sB - bh
+            top = ry + rh - s - 1 - sB - bh_v
         else:
-            top = ry + rh / 2.0 + (sT - sB) / 2.0 - bh / 2.0
-        bg = _colour(st.get("labelBackgroundColor"), None)
-        bd = _colour(st.get("labelBorderColor"), None)
-        self._emit(g, laid, left, top, bw, bh, bg, bd, c)
+            top = ry + rh / 2.0 + (sT - sB) / 2.0 - bh_v / 2.0
+        # an edge's label sits on the page colour unless the style says otherwise
+        bgs = st.get("labelBackgroundColor")
+        # "default" is the page colour (white in an export)
+        bg = _colour8("#ffffff" if bgs == "default" else bgs, "#ffffff" if c.edge else None)
+        bd = _colour8(st.get("labelBorderColor"), None)
+        clip = None
+        if st.get("overflow") == "hidden" and not c.edge:
+            # what draw.io clips to: the label box inset by spacing (2 is the built-in), moved down 5
+            # for top and up 1 for bottom text; an outside or labelWidth box is 4 wider/higher
+            ex, ey = getattr(self, "_label_outside", (False, False))
+            kx = {"left": 0.0, "right": 1.0}.get(align, 0.5)
+            ky = {"top": 0.0, "bottom": 1.0}.get(valign, 0.5)
+            cx = rx + (s - 2) + sl - (4 * kx if ex else 0.0)
+            cw = rw - 2 * (s - 2) - sl - sr + (4 if ex else 0)
+            cy = ry + (s - 2) + sT - (4 * ky if ey else 0.0) + {"top": 5.0, "bottom": -1.0}.get(valign, 0.0)
+            chh = rh - 2 * (s - 2) - sT - sB + (4 if ey else 0)
+            clip = (cx, cy, max(cw, 0.0), max(chh, 0.0))
+        self._emit(g, laid, left, top, bw, bh, bg, bd, c, clip)
 
     def _lay(self, lines, width, default_align):
         laid = []
@@ -4263,22 +4360,41 @@ class _Page(object):
                              "w": sum(_tw(p[0], p[1], p[2]) for p in pieces), "h": _LINE * fs})
         return laid
 
-    def _emit(self, g, laid, left, top, bw, bh, bg, bd, c):
-        """Draw laid-out lines in a block whose top-left is (left, top)."""
+    def _emit(self, g, laid, left, top, bw, bh, bg, bd, c, clip=None):
+        """Draw laid-out lines in a block whose top-left is (left, top). bg and bd are paints that
+        may carry alpha (#rrggbbaa). ``clip`` (x, y, w, h) is overflow=hidden: draw.io clips the text
+        with a clipPath; Word cannot be trusted with one, so a line that does not lie wholly inside
+        is left out and one that is too wide loses the characters outside."""
         if not laid:
             return
+        if clip is not None:
+            laid = self._clip_lines(laid, left, top, bw, clip)
         self._extend(left, top, bw, bh)
         g = self._el(g, "g")
-        if bg:
-            self._el(g, "rect", x=left - 1, y=top, width=bw + 2, height=bh, fill=bg,
-                     stroke="none")
-        if bd:
-            self._el(g, "rect", x=left - 1, y=top, width=bw + 2, height=bh, fill="none",
-                     stroke=bd)
+        bx, by, bwid, bhgt = left - 1, top, bw + 2, bh
+        if clip is not None:
+            x0, y0 = max(bx, clip[0]), max(by, clip[1])
+            x1, y1 = min(bx + bwid, clip[0] + clip[2]), min(by + bhgt, clip[1] + clip[3])
+            bx, by, bwid, bhgt = x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0)
+        for paint, kind in ((bg, "bg"), (bd, "bd")):
+            if not paint or bwid <= 0 or bhgt <= 0:
+                continue
+            col, op = _text_paint(paint)
+            at = dict(x=bx, y=by, width=bwid, height=bhgt)
+            if kind == "bg":
+                at.update(fill=col, stroke="none")
+                if op is not None:
+                    at["fill-opacity"] = _n(op)
+            else:
+                at.update(fill="none", stroke=col)
+                if op is not None:
+                    at["stroke-opacity"] = _n(op)
+            self._el(g, "rect", **at)
         face = self._face(c)
         yy = top
         for ln in laid:
-            if ln["runs"]:
+            if ln["runs"] and not ln.get("skip"):
+                w = ln["w"]
                 if ln["align"] == "left":
                     tx, anchor = left, "start"
                 elif ln["align"] == "right":
@@ -4288,6 +4404,43 @@ class _Page(object):
                 base_y = yy + _BASE * ln["fs"]
                 self._text(g, ln["runs"], tx, base_y, anchor, face)
             yy += ln["h"]
+
+    @staticmethod
+    def _trim_runs(runs, drop_front, drop_back):
+        """The runs with characters taken off the front and back until the dropped widths are reached."""
+        runs = [list(r) for r in runs]
+        for front in (True, False):
+            need = drop_front if front else drop_back
+            while need > 0 and runs:
+                r = runs[0] if front else runs[-1]
+                if not r[0]:
+                    runs.pop(0 if front else -1)
+                    continue
+                ch = r[0][0] if front else r[0][-1]
+                need -= _tw(ch, r[1], r[2])
+                r[0] = r[0][1:] if front else r[0][:-1]
+        return [tuple(r) for r in runs if r[0]]
+
+    def _clip_lines(self, laid, left, top, bw, clip):
+        cx, cy, cw, ch = clip
+        out, yy = [], top
+        for ln in laid:
+            ln = dict(ln)
+            if ln["runs"]:
+                if yy < cy - 0.6 or yy + round(ln["h"]) > cy + ch + 0.6:      # draw.io rounds the line to whole pixels
+                    ln["skip"] = True
+                else:
+                    w = ln["w"]
+                    x0 = left if ln["align"] == "left" else left + bw - w if ln["align"] == "right" \
+                        else left + (bw - w) / 2.0
+                    over_l, over_r = max(0.0, cx - x0), max(0.0, x0 + w - (cx + cw))
+                    if over_l or over_r:
+                        ln["runs"] = self._trim_runs(ln["runs"], over_l, over_r)
+                        ln["w"] = sum(_tw(r[0], r[1], r[2]) for r in ln["runs"])
+                        # the block keeps its width; a line that changed keeps its alignment
+            yy += ln["h"]
+            out.append(ln)
+        return out
 
     def _face(self, c):
         return _family(c.style.get("fontFamily"))
@@ -4837,13 +4990,9 @@ class _Page(object):
         g = self._text_group(g, c)
         lx, ly = self._label_centre(c, pts)
         width = c.wd + 2 if st.get("whiteSpace") == "wrap" and c.wd > 0 else None
-        laid = self._lay(lines, width, "center")
-        bw = max([ln["w"] for ln in laid] or [0])
-        bh = sum(ln["h"] for ln in laid)
-        # an edge's label sits on the page colour unless the style says otherwise
-        bg = _colour(st.get("labelBackgroundColor"), "#ffffff")
-        bd = _colour(st.get("labelBorderColor"), None)
-        self._emit(g, laid, lx - bw / 2.0, ly - bh / 2.0, bw, bh, bg, bd, c)
+        self._label_fixed_width = False
+        self._label_outside = (False, False)
+        self._text_in(g, c, lines, (lx, ly, 0.0, 0.0), st.get("html") == "1", edge_width=width)
 
 
 

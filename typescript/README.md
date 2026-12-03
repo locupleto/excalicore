@@ -244,7 +244,7 @@ because npm can install a git dependency but not a subdirectory of one. An
 application pins it by tag, as the Python half is pinned:
 
 ```
-"excalicore": "github:locupleto/excalicore#v0.13.0"
+"excalicore": "github:locupleto/excalicore#v0.14.0"
 ```
 
 The `prepare` script compiles `typescript/src` to `typescript/dist` on

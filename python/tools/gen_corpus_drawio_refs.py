@@ -5,8 +5,9 @@ Unlike ``cases.json`` (what excalicore wrote, pinned as a change detector), thes
 from draw.io itself. Each ``<name>.drawio`` is a model written here; each ``<name>.ref.svg`` is what
 ``draw.io -x -f svg`` makes of it. ``tests/test_drawio_refs.py`` renders the model with
 ``excalicore.drawio_svg`` and compares the two as geometry: same shapes, same positions, same paint.
-Text is not compared (draw.io lays it out in a browser); the exports are stored without the
-``<switch>`` text fallbacks.
+Plain-text labels are compared too (string, anchor, size, weight, family, decoration, colour,
+position within 2.5 px); labels draw.io lays out in a browser are not. The exports are stored without
+the ``<switch>`` text fallbacks.
 
 Run on a machine with the draw.io desktop app (``DRAWIO`` overrides its path):
 
@@ -397,6 +398,65 @@ def cases() -> dict[str, str]:
     lb.append(v("rounded=0;fillColor=#d5e8d4;", 420, 640, 100, 60, "", id="lc"))
     lb.append(e("html=0;", "la", "lc", id="le").replace('value=""', 'value="Edge"'))
     c["labels"] = model(lb)
+
+    # --- edge labels: alignment, spacing, fonts, paint -----------------------------------------------------
+    el = []
+    for k, st in enumerate(["", "align=left;", "align=right;", "verticalAlign=top;", "verticalAlign=bottom;",
+                            "align=left;spacingLeft=12;", "align=right;spacingRight=12;", "verticalAlign=top;spacingTop=6;",
+                            "verticalAlign=bottom;spacingBottom=6;", "spacing=8;align=left;", "fontStyle=3;fontSize=14;",
+                            "labelBackgroundColor=#ff000080;", "labelBackgroundColor=#ffff00;labelBorderColor=rgba(0,0,255,0.5);",
+                            "fontFamily=Courier New;fontColor=#336699;", "align=left;verticalAlign=top;spacing=6;"]):
+        y = 40 + k * 60
+        el.append(e("html=1;endArrow=none;" + st, sp=(40, y), tp=(260, y), id=f"el{k}").replace('value=""', 'value="Edge label %d"' % k))
+        el[-1] = el[-1].replace("html=1;", "html=0;")
+    c["edge-labels"] = model(el)
+
+    # --- overall opacity and opacityGroup ------------------------------------------------------------------
+    op = []
+    for k, st in enumerate(["rounded=0;", "ellipse;", "rhombus;", "triangle;", "swimlane;startSize=24;swimlaneFillColor=#ffffcc;",
+                            "shape=hexagon;size=0.25;", "shape=cylinder3;size=15;", "shape=mxgraph.c4.person2;",
+                            "shape=mxgraph.c4.webBrowserContainer2;", "shape=mxgraph.c4.mobileDeviceContainer;",
+                            "shape=doubleEllipse;", "shape=note;", "shape=umlActor;", "shape=mxgraph.archimate3.application;appType=comp;"]):
+        for j, extra in enumerate(["opacity=50;", "opacity=50;opacityGroup=1;", "opacity=50;fillOpacity=50;strokeOpacity=80;"]):
+            x, y = 20 + j * 150, 20 + k * 100
+            op.append(v("fillColor=#0000ff;strokeColor=#ff0000;strokeWidth=3;" + st + extra, x, y, 100, 60))
+            op.append(v("rounded=0;fillColor=#00cc00;strokeColor=none;", x + 60, y + 20, 70, 30))
+    c["opacity"] = model(op)
+
+    # --- hexagons: size and fixedSize, and a connector to each ---------------------------------------------
+    hx = []
+    for k, st in enumerate(["shape=hexagon;", "shape=hexagon;fixedSize=1;", "shape=hexagon;size=0.75;", "shape=hexagon;size=2;",
+                            "shape=hexagon;fixedSize=1;size=30;", "shape=hexagon;fixedSize=1;size=80;",
+                            "shape=hexagon;fixedSize=1;perimeter=hexagonPerimeter2;", "shape=hexagon;perimeter=hexagonPerimeter2;size=0.4;",
+                            "shape=hexagon;fixedSize=1;rounded=1;arcSize=30;"]):
+        x, y = 20, 20 + k * 110
+        hx.append(v(st, x, y, 100, 60, id=f"hx{k}"))
+        hx.append(v("rounded=0;fillColor=#d5e8d4;", x + 220, y - 30 + (k % 3) * 40, 60, 40, id=f"ht{k}"))
+        hx.append(e("edgeStyle=none;html=1;endArrow=none;", f"hx{k}", f"ht{k}"))
+    c["hexagons"] = model(hx)
+
+    # --- draw.io's named styles: what a bare `text;`, `label;`, `line;` ... adds ----------------------------
+    c["named-styles"] = model([
+        v("text;html=0;", 20, 20, 120, 40, "Text style"),
+        v("label;html=0;", 160, 20, 160, 50, "Label style"),
+        v("line;html=0;", 340, 20, 120, 40, "Line style"),
+        v("group;html=0;", 480, 20, 120, 40, "Group style"),
+        v("swimlane;html=0;", 20, 100, 160, 80, "Swimlane style"),
+        v("text;html=0;align=center;verticalAlign=middle;strokeColor=#000000;", 200, 100, 120, 40, "Override"),
+        v("label;html=0;rounded=0;fillColor=#dae8fc;", 340, 100, 160, 50, "Plain label"),
+    ])
+
+    # --- overflow=hidden: where draw.io clips ------------------------------------------------------------
+    ovf = []
+    for k, (st, w, h) in enumerate([("", 100, 30), ("spacing=10;", 100, 40), ("spacingLeft=10;align=left;", 100, 30),
+                                    ("verticalAlign=top;spacingTop=6;spacing=0;", 100, 30), ("align=right;spacingRight=8;", 100, 30),
+                                    ("verticalAlign=bottom;spacingBottom=6;", 100, 30), ("labelPosition=right;align=left;", 60, 30),
+                                    ("swimlane;startSize=20;", 100, 60), ("rotation=90;", 100, 30), ("labelWidth=40;", 100, 30),
+                                    ("verticalLabelPosition=bottom;verticalAlign=top;", 100, 30), ("overflow=visible;", 100, 30)]):
+        st = st if "overflow" in st else "overflow=hidden;" + st
+        ovf.append(v("html=0;rounded=0;" + st, 20 + (k % 4) * 240, 20 + (k // 4) * 140, w, h,
+                     "one&#xa;two&#xa;three&#xa;four&#xa;a long long long label here"))
+    c["overflow"] = model(ovf)
 
     # --- every marker draw.io registers, at both ends -------------------------------------------
     kinds = ["classic", "classicThin", "block", "blockThin", "open", "openThin", "oval", "diamond",
