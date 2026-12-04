@@ -279,12 +279,18 @@ class Diagram:
             # a file passed in is authoritative: an edge whose own geometry places its label (a place
             # along the line, a distance across it or an offset) keeps that; ``label_at`` only
             # fills in for the edges the file leaves at draw.io's own default
-            for cell in tree.iter("mxCell"):
-                if cell.get("id") in spots and cell.get("edge") == "1":
-                    geo = cell.find("mxGeometry")
-                    if geo is not None and (_is_set(geo.get("x")) or _is_set(geo.get("y"))
-                                            or any(p.get("as") == "offset" for p in geo.findall("mxPoint"))):
-                        del spots[cell.get("id")]
+            root = tree.find(".//root")
+            for wrapper in (list(root) if root is not None else []):
+                # the id is the cell's own, or its <object> / <UserObject> wrapper's (C4 and UML callers
+                # move it there), as the renderer reads it
+                cell = wrapper if wrapper.tag == "mxCell" else wrapper.find("mxCell")
+                cid = wrapper.get("id")
+                if cell is None or cid not in spots or cell.get("edge") != "1":
+                    continue
+                geo = cell.find("mxGeometry")
+                if geo is not None and (_is_set(geo.get("x")) or _is_set(geo.get("y"))
+                                        or any(p.get("as") == "offset" for p in geo.findall("mxPoint"))):
+                    del spots[cid]
         # label_at is (middle x, first baseline), as it always was
         return drawio_svg.render(tree, margin=margin, background=background, label_baseline_at=spots)
 

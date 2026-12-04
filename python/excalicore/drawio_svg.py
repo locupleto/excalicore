@@ -3770,7 +3770,7 @@ class _Page(object):
             if len(pts) >= 2:
                 lx, ly = self._label_point(pts, c.x, c.y, True, c.off)
                 return (lx, ly, c.wd, c.ht)
-            return (0.0, 0.0, c.wd, c.ht)
+            return (0.0, 0.0, c.wd, c.ht)     # no line, no state: the child is not drawn (see _draw)
         pbox = self._box.get(p.id) if p is not None and p.vertex else None
         b = _place_geo(c.geo, pbox)
         if c.rel and pbox is not None:
@@ -3868,6 +3868,8 @@ class _Page(object):
                     self._vertex(parent, c)
             except Exception:  # one odd cell must never lose the picture
                 pass
+            if c.edge and not self._drawn_edge(c):
+                continue       # mxGraphView.updateEdgeState clear(edge, true): the edge's children go too
             for k in reversed(self.kids.get(cid, [])):
                 stack.append((k, not c.collapsed))
 
@@ -4775,7 +4777,21 @@ class _Page(object):
             r.relx = t.x        # a relative geometry: the fraction along its parent
         return r
 
+    def _drawn_edge(self, c):
+        """Whether the edge has a state to draw: a route of two points or more."""
+        try:
+            return len(self._route(c)) >= 2
+        except Exception:  # noqa: BLE001
+            return False
+
     def _route(self, c):
+        """The points the edge is drawn through (memoised: a cell's route never changes)."""
+        memo = self.__dict__.setdefault("_routes", {})
+        if c.id not in memo:
+            memo[c.id] = self._route_now(c)
+        return memo[c.id]
+
+    def _route_now(self, c):
         """The points the edge is drawn through: draw.io's own routing (its terminal points, port
         constraints and edge-style routers, ported from its source), or our simple reading of it
         for what the port leaves out (a box joined to itself, loose ends...)."""

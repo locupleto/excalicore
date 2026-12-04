@@ -1013,3 +1013,57 @@ class TestReviewNineReproducers(unittest.TestCase):
         self.assertTrue(divider({}))
         self.assertTrue(divider({"swimlaneLine": "1"}))
         self.assertFalse(divider({"swimlaneLine": "0"}))
+
+
+class TestReviewTenReproducers(unittest.TestCase):
+    @staticmethod
+    def labelled():
+        d = drawio.Diagram("C4")
+        d.vertex("a", [], (0, 0, 50, 40))
+        d.vertex("b", [], (300, 0, 50, 40))
+        d.edge("e", "a", "b", [(50, 20), (300, 20)], ["Calls"], label_at=(175, 100), style={"fontSize": "10"})
+        return d
+
+    @staticmethod
+    def texts(svg):
+        import re as _re
+        return _re.findall(r'<text[^>]* x="([\d.]+)" y="([\d.]+)"', svg)
+
+    def test_object_wrapped_edge_keeps_its_own_label_geometry(self) -> None:
+        from excalicore import drawio_svg
+        d = self.labelled()
+        tree = d.to_mxfile()
+        root = tree.find(".//root")
+        edge = root.find("mxCell[@id='e']")
+        edge.find("mxGeometry").set("x", "-0.5")
+        root.remove(edge)
+        edge.attrib.pop("id")
+        obj = ET.SubElement(root, "object", id="e", label="<b>Calls</b>")
+        obj.append(edge)
+        self.assertEqual(self.texts(d.to_svg(mxfile=tree).decode()), self.texts(drawio_svg.render(tree).decode()))
+        # and an <object>-wrapped edge the file leaves at the default still takes label_at
+        d2 = self.labelled()
+        t2 = d2.to_mxfile()
+        r2 = t2.find(".//root")
+        e2 = r2.find("mxCell[@id='e']")
+        r2.remove(e2)
+        e2.attrib.pop("id")
+        ET.SubElement(r2, "object", id="e", label="Calls").append(e2)
+        import re as _re
+        self.assertEqual(_re.findall(r'<text[^>]* y="([\d.]+)"', d2.to_svg(mxfile=t2).decode()), ["100"])
+
+    def test_children_of_a_cleared_edge_are_not_drawn(self) -> None:
+        import re as _re
+        d = drawio.Diagram("Class")
+        d.vertex("a", [], (0, 0, 100, 60))
+        d.vertex("b", [], (200, 0, 100, 60))
+        d.edge("e", "a", "b", [(100, 30), (200, 30)], ["link"])
+        tree = d.to_mxfile()
+        m = ET.SubElement(tree.find(".//root"), "mxCell", id="m", value="0..*", vertex="1", parent="e",
+                          style="html=1;align=center;verticalAlign=middle;fontSize=11;")
+        ET.SubElement(m, "mxGeometry", {"relative": "1", "x": "0", "as": "geometry"})
+        shown = lambda: _re.sub(r' content="[^"]*"', "", d.to_svg(mxfile=tree).decode())
+        self.assertIn("0..*", shown())
+        tree.find(".//mxCell[@id='a']").set("visible", "0")
+        self.assertNotIn("0..*", shown())
+        self.assertNotIn("link", shown())
