@@ -1097,3 +1097,16 @@ class TestReviewElevenReproducers(unittest.TestCase):
         plain = base({})
         self.assertAlmostEqual(base({"boundedLbl": "1"}) - plain, 9.0, places=1)        # 18 px inset, centre moves 9
         self.assertAlmostEqual(base({"boundedLbl": "1", "size": "0.5"}) - plain, 20.0, places=1)
+        self.assertAlmostEqual(base({"boundedLbl": "0"}), plain, places=1)              # numeric zero: no margins
+        self.assertAlmostEqual(base({"boundedLbl": "0.0"}), plain, places=1)
+
+    def test_cylinder3_bounded_label_zero_means_off(self) -> None:
+        import re as _re
+        def base(extra):
+            d = drawio.Diagram("c")
+            d.vertex("v", ["Store"], (0, 0, 100, 60),
+                     style=dict({"shape": "cylinder3", "fontSize": "12", "size": "15"}, **extra))
+            return float(_re.search(r'<text[^>]* y="([\d.]+)"', d.to_svg().decode()).group(1))
+        plain = base({})
+        self.assertAlmostEqual(base({"boundedLbl": "0"}), plain, places=1)
+        self.assertNotAlmostEqual(base({"boundedLbl": "1"}), plain, places=1)

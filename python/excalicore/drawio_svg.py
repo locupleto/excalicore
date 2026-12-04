@@ -4375,7 +4375,7 @@ class _Page(object):
                 t = 0.8 * min(w / 2.0, h / 3.0)
             else:
                 t = 0.8 * min(0.45 * w, 0.45 * h)
-        elif shape == "cylinder3" and st.get("boundedLbl") not in (None, ""):
+        elif shape == "cylinder3" and _js_true(_js_val(st, "boundedLbl")):
             # cylinder3.getLabelMargins: below the lid (twice the lip) and a little off the bottom
             q = _f(st.get("size"), 15)      # (a lid of "0" is a non-empty string: still truthy in JS)
             top, bot = min(h, 2 * q), max(0.0, 0.3 * q)
@@ -4388,7 +4388,7 @@ class _Page(object):
                 t, b = bot, top
             else:
                 t, b = top, bot
-        elif shape == "cylinder" and st.get("boundedLbl") not in (None, ""):
+        elif shape == "cylinder" and _js_true(_js_val(st, "boundedLbl")):
             # mxCylinder.getLabelMargins: below the lid, min(40, 2 * size * height) (size .15 by default)
             top = min(40.0, h * 2 * _f(st.get("size"), 0.15))
             d = st.get("direction", "east")
