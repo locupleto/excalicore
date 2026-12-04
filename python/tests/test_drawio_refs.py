@@ -631,6 +631,15 @@ class TestAgainstDrawIo(unittest.TestCase):
     def test_rounded_rhombus(self) -> None:
         self.check("rhombus-rounded")
 
+    def test_edge_labels_on_bends_and_with_offsets(self) -> None:
+        # the white box behind each label is a browser's measure (14 x 14), ours is 14.2 x 13.2
+        self.check("edge-label-bends", label_boxes={i: ((14.0, 14.0), (14.2, 13.2)) for i in range(2, 19, 2)})
+        self.check_text("edge-label-bends")
+
+    def test_edge_labels_with_non_relative_geometry(self) -> None:
+        self.check("edge-label-nonrelative", label_boxes={i: ((16.0, 14.0), (16.1, 13.2)) for i in (2, 4, 6)})
+        self.check_text("edge-label-nonrelative")
+
     def test_native_cylinder(self) -> None:
         self.check("cylinder-native")
 

@@ -227,9 +227,11 @@ const xml = d.toDrawio()            // an uncompressed mxfile
 const svg = d.toSvg()               // the picture, with the mxfile in `content`: draw.io opens it as the diagram
 ```
 
-The output is byte-identical to the Python module's for every corpus case:
-the module carries its own small XML writer that reproduces ElementTree's
-escaping and layout, and formats numbers the way Python prints them.
+The `.drawio` output (`toDrawio()`) is byte-identical to the Python module's for every corpus
+case. `toSvg()` is not: it draws the simple picture of v0.13.4, which the corpus keeps fixed as
+`svgSimple`, while Python's `to_svg` is the draw.io-faithful renderer. The module carries its own
+small XML writer that reproduces ElementTree's escaping and layout, and formats numbers the way
+Python prints them.
 `toMxfile()` returns the mxfile as text (Python returns an element tree).
 
 ## Tests

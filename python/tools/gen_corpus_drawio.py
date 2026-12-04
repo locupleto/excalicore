@@ -5,9 +5,10 @@ Run from ``python/`` (no dependencies)::
     python3 tools/gen_corpus_drawio.py
 
 Every expected string in the output is what the Python implementation wrote
-for the diagram beside it; nothing is typed by hand. The TypeScript half
-(``typescript/tests/drawio.test.ts``) must write the same strings, byte for
-byte, and ``TestCorpus`` in ``tests/test_drawio.py`` checks Python still does.
+for the diagram beside it; nothing is typed by hand. For the ``.drawio`` output
+the TypeScript half (``typescript/tests/drawio.test.ts``) must write the same
+strings, byte for byte (its SVG is held to the frozen ``svgSimple`` instead), and
+``TestCorpus`` in ``tests/test_drawio.py`` checks Python still does.
 Only the diagrams (the inputs) are authored here, and only neutral ones.
 """
 

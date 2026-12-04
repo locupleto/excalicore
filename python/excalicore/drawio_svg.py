@@ -5116,26 +5116,35 @@ class _Page(object):
 
     @staticmethod
     def _label_point(pts, gx, gy, relative, off):
-        """Where draw.io puts a label of a line: a fraction (-1..1) along it and gy to its side
-        (positive is to the left of the direction of travel), plus the offset. A
-        non-relative geometry is the middle of the line's bounds plus the offset."""
+        """Where draw.io puts the label of a line, as mxGraphView.updateEdgeLabelOffset / getPoint do.
+        A non-relative geometry: the middle of the first and last point, plus the offset. A relative
+        one: the distance round((gx / 2 + .5) * length) along the line, where the segment is the first
+        whose cumulative length (rounded) is above it (a label at a bend takes the segment after it),
+        then gy to its left side (the normal of that segment) plus the offset."""
         if not relative:
-            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-            return ((min(xs) + max(xs)) / 2.0 + off[0], (min(ys) + max(ys)) / 2.0 + off[1])
-        total = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
-        left = round((gx / 2.0 + 0.5) * total)
-        point, nrm = pts[0], (0.0, 0.0)
-        for a, b in zip(pts, pts[1:]):
-            seg = math.hypot(b[0] - a[0], b[1] - a[1])
-            if seg == 0:
-                continue
-            if left <= seg or b is pts[-1]:
-                f = left / seg
-                point = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
-                nrm = ((b[1] - a[1]) / seg, -(b[0] - a[0]) / seg)
-                break
-            left -= seg
-        return (point[0] + nrm[0] * gy + off[0], point[1] + nrm[1] * gy + off[1])
+            a, b = pts[0], pts[-1]
+            return (a[0] + (b[0] - a[0]) / 2.0 + off[0], a[1] + (b[1] - a[1]) / 2.0 + off[1])
+        segs = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
+        if not segs:
+            return (pts[0][0] + off[0], pts[0][1] + off[1])
+        cum = [0.0]
+        for sg in segs:
+            cum.append(cum[-1] + sg)
+        rnd = lambda v: math.floor(v + 0.5)             # JavaScript's Math.round
+        dist = rnd((gx / 2.0 + 0.5) * cum[-1])
+        lo, hi = 1, len(pts) - 1
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            if dist >= rnd(cum[mid]):
+                lo = mid + 1
+            else:
+                hi = mid
+        seg = segs[lo - 1]
+        f = 0.0 if seg == 0 else (dist - cum[lo - 1]) / seg
+        a, b = pts[lo - 1], pts[lo]
+        bx, by = b[0] - a[0], b[1] - a[1]
+        nx, ny = (0.0, 0.0) if seg == 0 else (by / seg, -bx / seg)
+        return (a[0] + bx * f + nx * gy + off[0], a[1] + by * f + ny * gy + off[1])
 
     def _label_centre(self, c, pts):
         """Where an edge's label is centred: where the caller asked for it (``label_at``), else

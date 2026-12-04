@@ -892,3 +892,42 @@ class TestReviewSevenReproducers(unittest.TestCase):
                           '<mxCell id="v" value="L" style="ellipse;" vertex="1" parent="1"><mxGeometry x="0" y="0" width="-100" height="-60" as="geometry"/></mxCell>'
                           '</root></mxGraphModel></diagram></mxfile>')
         self.assertIsNone(_re.search(r'\s(?:width|height|rx|ry)="-', drawio_svg.render(m).decode()))
+
+
+class TestReviewEightReproducers(unittest.TestCase):
+    point = staticmethod(lambda pts, gx, gy, rel, off=(0.0, 0.0):
+                         __import__("excalicore.drawio_svg", fromlist=["_Page"])._Page._label_point(pts, gx, gy, rel, off))
+
+    def test_label_at_a_bend_takes_the_segment_after_it(self) -> None:
+        # (0,0) -> (100,0) -> (100,100), the label at the middle (the bend), 20 to the left of travel
+        got = self.point([(0, 0), (100, 0), (100, 100)], 0, 20, True)
+        self.assertEqual(tuple(round(v, 6) for v in got), (120.0, 0.0))
+
+    def test_label_position_uses_rounded_cumulative_distances(self) -> None:
+        pts = [(0, 0), (10.4, 0), (10.4, 10)]
+        a = self.point(pts, -1, 0, True)
+        self.assertEqual(a, (0.0, 0.0))
+        # the distance round(.5 * 20.4) = 10 is not below the rounded first length (round(10.4) = 10), so
+        # the second segment is taken although the distance lies 0.4 before it: draw.io's own quirk
+        b = self.point(pts, 0, 0, True)
+        self.assertAlmostEqual(b[0], 10.4, places=6)
+        self.assertAlmostEqual(b[1], -0.4, places=6)
+
+    def test_non_relative_label_is_centred_on_the_ends(self) -> None:
+        got = self.point([(0, 0), (300, 0), (300, 200), (0, 200)], 0, 0, False)
+        self.assertEqual(got, (0.0, 100.0))
+        off = self.point([(0, 0), (300, 0), (300, 200), (0, 200)], 0, 0, False, (5.0, -7.0))
+        self.assertEqual(off, (5.0, 93.0))
+
+    def test_enriched_non_relative_geometry_places_the_label_so(self) -> None:
+        from excalicore import drawio_svg
+        m = ET.fromstring(
+            '<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+            '<mxCell id="e" value="N" style="html=0;endArrow=none;" edge="1" parent="1"><mxGeometry as="geometry">'
+            '<mxPoint x="0" y="0" as="sourcePoint"/><mxPoint x="0" y="200" as="targetPoint"/>'
+            '<Array as="points"><mxPoint x="300" y="0"/><mxPoint x="300" y="200"/></Array></mxGeometry></mxCell>'
+            '</root></mxGraphModel></diagram></mxfile>')
+        page = drawio_svg._Page(drawio_svg._model_of(m), margin=0, background=None, label_at=None)
+        page.render()
+        pts = page._route(page.cells["e"])
+        self.assertEqual(tuple(round(v, 2) for v in page._label_centre(page.cells["e"], pts)), (0.0, 100.0))

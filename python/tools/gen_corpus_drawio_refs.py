@@ -48,7 +48,9 @@ def v(style: str, x, y, w, h, val: str = "", parent: str = "1", id: str | None =
 
 
 def e(style: str, src: str | None = None, tgt: str | None = None, pts=(), sp=None, tp=None,
-      id: str | None = None) -> str:
+      id: str | None = None, rel: bool = True, gx=None, gy=None, off=None) -> str:
+    """An edge. rel=False leaves ``relative`` out of its geometry (draw.io then centres the label on the
+    middle of its ends); gx and gy are the label's place along and across the line, off its offset."""
     _n[0] += 1
     i = id or f"e{_n[0]}"
     g = ""
@@ -60,8 +62,11 @@ def e(style: str, src: str | None = None, tgt: str | None = None, pts=(), sp=Non
         g += '<Array as="points">' + "".join(f'<mxPoint x="{a}" y="{b}"/>' for a, b in pts) + "</Array>"
     s = f' source="{src}"' if src else ""
     t = f' target="{tgt}"' if tgt else ""
+    if off:
+        g += f'<mxPoint x="{off[0]}" y="{off[1]}" as="offset"/>'
+    pos = "".join(f' {k}="{val}"' for k, val in (("x", gx), ("y", gy)) if val is not None)
     return (f'<mxCell id="{i}" value="" style="{style}" edge="1" parent="1"{s}{t}>'
-            f'<mxGeometry relative="1" as="geometry">{g}</mxGeometry></mxCell>')
+            f'<mxGeometry{" relative=\"1\"" if rel else ""}{pos} as="geometry">{g}</mxGeometry></mxCell>')
 
 
 def grid(items, cols: int, cw: int, ch: int, w: int, h: int, x0: int = 20, y0: int = 20):
@@ -603,6 +608,25 @@ def cases() -> dict[str, str]:
         "shape=cylinder;fillColor=#dae8fc;dashed=1;", "shape=cylinder3;fillColor=#dae8fc;",
     ], 3, 160, 130, 100, 60) + [v("shape=cylinder;fillColor=#dae8fc;", 20, 300, 60, 220),
                                v("shape=cylinder;fillColor=#dae8fc;", 120, 300, 140, 30)])
+
+    # label places on bent edges, among them exactly at a bend (draw.io takes the segment after it) and
+    # with a perpendicular offset; and the non-relative geometry, whose label is centred on the middle of
+    # the two ends (not of the route's bounds) plus the offset
+    lb = []
+    for k, (gx, gy, off) in enumerate([(0, 20, None), (0, -20, None), (0, 0, None), (-0.5, 20, None), (0.5, -20, None),
+                                       (0, 20, (10, 5)), (-1, 15, None), (1, 15, None), (0.25, 0, (0, -12))]):
+        x0, y0 = 40 + (k % 3) * 260, 40 + (k // 3) * 200
+        lb.append(e("html=0;endArrow=none;", sp=(x0, y0), tp=(x0 + 100, y0 + 100), pts=[(x0 + 100, y0)],
+                    id=f"bl{k}", gx=gx, gy=gy, off=off).replace('value=""', f'value="L{k}"'))
+    lb.insert(0, v("rounded=0;fillColor=none;", 0, 0, 10, 10, ""))    # the corner the two exports are anchored by
+    c["edge-label-bends"] = model(lb)
+    nr = []
+    for k, off in enumerate([None, (0, -14), (12, 8)]):
+        x0, y0 = 40 + k * 260, 40
+        nr.append(e("html=0;endArrow=none;", sp=(x0, y0), tp=(x0, y0 + 160), pts=[(x0 + 200, y0), (x0 + 200, y0 + 160)],
+                    id=f"nr{k}", rel=False, off=off).replace('value=""', f'value="N{k}"'))
+    nr.insert(0, v("rounded=0;fillColor=none;", 0, 0, 10, 10, ""))
+    c["edge-label-nonrelative"] = model(nr)
 
     return c
 
