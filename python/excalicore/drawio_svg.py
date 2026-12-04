@@ -2704,6 +2704,7 @@ class _Pen:
         self.prims, self.d = [], []
         self.tx = self.ty = 0.0
         self.width, self.round, self.dashed, self.use_ink = 1.0, False, dashed, False
+        self.fixed = False
 
     def begin(self):
         self.d = []
@@ -2750,8 +2751,10 @@ class _Pen:
     def ink(self):
         self.use_ink = True
 
-    def sw(self, m):
-        self.width = m
+    def sw(self, m, fixed=False):
+        """Stroke width of what follows: m times the style's strokeWidth, or, when fixed, exactly m
+        (draw.io's setStrokeWidth(m), which ignores the style)."""
+        self.width, self.fixed = m, fixed
 
     def cap(self):
         self.round = True
@@ -2761,7 +2764,7 @@ class _Pen:
 
     def _emit(self, mode):
         self.prims.append(dict(d="".join(self.d), mode=mode, w=self.width, round=self.round,
-                               dashed=self.dashed, ink=self.use_ink))
+                               dashed=self.dashed, ink=self.use_ink, fixed=self.fixed))
 
     def fs(self):
         self._emit("fs")
@@ -2919,7 +2922,7 @@ def _ic_driver(p, b, c):
     p.begin(); p.M(0,.5*c); p.L(b,.5*c); p.M(.5*b,0); p.L(.5*b,c); p.M(.145*b,.145*c)
     p.L(.855*b,.855*c); p.M(.145*b,.855*c); p.L(.855*b,.145*c); p.s()
     p.ink(); p.E(.35*b,.35*c,.3*b,.3*c); p.fs()
-    p.sw(2); p.E(.1*b,.1*c,.8*b,.8*c); p.s()
+    p.sw(2, True); p.E(.1*b,.1*c,.8*b,.8*c); p.s()
 
 def _ic_assessment(p, b, c):
     p.E(.2*b,0,.8*b,.8*c); p.fs()
@@ -3020,8 +3023,9 @@ def _ic_path(p, b, c):
 
 
 # Harvested from draw.io's own SVG export (specimen made by gen_templates.py); do not edit by hand.
-# _ICONS: appType -> primitives (tag, data, fill, stroke-width, dash, cap) in px relative to the
-# cell's top-right corner. fill: f = the box fill, i = the line colour, n = none; width 0 = no outline.
+# _ICONS: appType -> primitives (tag, data, fill, stroke-width, dash, cap[, fixed]) in px relative to the
+# cell's top-right corner. A trailing True marks a width draw.io sets itself (setStrokeWidth(n)): it
+# does not follow the cell's strokeWidth; the others scale with it (checked by exporting at 1 and 3). fill: f = the box fill, i = the line colour, n = none; width 0 = no outline.
 _ICONS = {
     'actor': (
         ('e', '-12.5 7.25 2.7 2.25', 'f', 1.0, '', ''),
@@ -3062,8 +3066,8 @@ _ICONS = {
     'course': (
         ('e', '-9.5 9.5 4.5 4.5', 'f', 1.0, '', ''),
         ('e', '-9.5 9.5 3 3', 'n', 1.0, '', ''),
-        ('p', 'M-20 20 C-19.05 16.99 -16.79 14.56 -13.85 13.4 M-17.9 13.1 L-13.85 13.4 L-15.5 16.7', 'n', 3.0, '', 'c'),
-        ('e', '-9.5 9.5 1.5 1.5', 'i', 0.0, '', ''),
+        ('p', 'M-20 20 C-19.05 16.99 -16.79 14.56 -13.85 13.4 M-17.9 13.1 L-13.85 13.4 L-15.5 16.7', 'n', 3.0, '', 'c', True),
+        ('e', '-9.5 9.5 1.5 1.5', 'i', 0.0, '', '', True),
     ),
     'deliverable': (
         ('p', 'M-20 7 L-5 7 L-5 16.35 C-5.99 15.61 -7.34 15.19 -8.75 15.19 C-10.16 15.19 -11.51 15.61 -12.5 16.35 C-13.49 17.09 -14.84 17.51 -16.25 17.51 C-17.66 17.51 -19.01 17.09 -20 16.35 Z', 'f', 1.0, '', ''),
@@ -3079,7 +3083,7 @@ _ICONS = {
     'driver': (
         ('p', 'M-20 12.5 L-5 12.5 M-12.5 5 L-12.5 20 M-17.83 7.17 L-7.17 17.83 M-17.83 17.83 L-7.17 7.17', 'n', 1.0, '', ''),
         ('e', '-12.5 12.5 2.25 2.25', 'i', 1.0, '', ''),
-        ('e', '-12.5 12.5 6 6', 'n', 2.0, '', ''),
+        ('e', '-12.5 12.5 6 6', 'n', 2.0, '', '', True),
     ),
     'equipment': (
         ('p', 'M-9.2 10.7 C-8.3 10.7 -7.25 10.1 -7.25 8.9 C-7.25 7.7 -8.3 7.1 -9.05 7.1 C-10.4 7.1 -11.15 8 -11.15 8.9 C-11.15 9.95 -10.25 10.7 -9.2 10.7 ZM-9.8 12.8 L-9.95 11.75 L-10.85 11.45 L-11.6 12.2 L-12.5 11.3 L-11.9 10.4 L-12.2 9.65 L-13.25 9.65 L-13.25 8.3 L-12.2 8.15 L-11.9 7.4 L-12.5 6.65 L-11.6 5.75 L-10.7 6.35 L-9.95 6.05 L-9.8 5 L-8.45 5 L-8.3 6.05 L-7.55 6.35 L-6.65 5.75 L-5.75 6.65 L-6.35 7.4 L-6.05 8.15 L-5 8.3 L-5 9.65 L-6.05 9.65 L-6.35 10.4 L-5.75 11.15 L-6.65 12.05 L-7.55 11.45 L-8.3 11.75 L-8.45 12.8 L-9.8 12.8 ZM-14.6 17.15 C-13.4 17.15 -12.2 16.25 -12.2 15.05 C-12.2 13.85 -13.25 12.65 -14.75 12.65 C-15.95 12.65 -17.15 13.7 -17.15 15.05 C-17.15 16.1 -15.95 17.3 -14.6 17.15 ZM-16.85 19.7 L-16.7 18.35 L-17.6 17.75 L-18.8 18.2 L-19.7 16.85 L-18.65 16.1 L-18.8 15.05 L-20 14.45 L-19.55 12.95 L-18.2 13.1 L-17.6 12.2 L-18.05 11 L-16.7 10.25 L-15.8 11.3 L-14.6 11.15 L-14.15 9.95 L-12.5 10.4 L-12.65 11.75 L-11.75 12.35 L-10.55 11.75 L-9.65 13.1 L-10.7 14 L-10.55 15.05 L-9.35 15.5 L-9.8 17 L-11.15 16.85 L-11.75 17.75 L-11.15 16.85 L-11.75 17.75 L-11.15 18.95 L-12.65 19.7 L-13.55 18.65 L-14.6 18.8 L-15.2 20 L-16.85 19.7 Z', 'f', 1.0, '', ''),
@@ -3135,10 +3139,10 @@ _ICONS = {
     ),
     'netw': (
         ('p', 'M-14 9.2 L-7.25 9.2 L-11 15.8 L-17.75 15.8 Z', 'n', 1.0, '', ''),
-        ('e', '-14 9.2 2.25 2.2', 'i', 0.0, '', ''),
-        ('e', '-7.25 9.2 2.25 2.2', 'i', 0.0, '', ''),
-        ('e', '-17.75 15.8 2.25 2.2', 'i', 0.0, '', ''),
-        ('e', '-11 15.8 2.25 2.2', 'i', 0.0, '', ''),
+        ('e', '-14 9.2 2.25 2.2', 'i', 0.0, '', '', True),
+        ('e', '-7.25 9.2 2.25 2.2', 'i', 0.0, '', '', True),
+        ('e', '-17.75 15.8 2.25 2.2', 'i', 0.0, '', '', True),
+        ('e', '-11 15.8 2.25 2.2', 'i', 0.0, '', '', True),
     ),
     'node': (
         ('p', 'M-20 8.75 L-16.25 5 L-5 5 L-5 16.25 L-8.75 20 L-20 20 ZM-20 8.75 L-8.75 8.75 L-8.75 20 M-5 5 L-8.75 8.75', 'f', 1.0, '', ''),
@@ -3147,7 +3151,7 @@ _ICONS = {
         ('e', '-14 14 6 6', 'f', 1.0, '', ''),
         ('e', '-14 14 3.75 3.75', 'n', 1.0, '', ''),
         ('e', '-14 14 1.5 1.5', 'n', 1.0, '', ''),
-        ('p', 'M-14 14 L-6.5 6.5 M-13.7 11 L-14 14 L-11 13.7 M-8 5 L-8.75 8.75 L-5 8', 'n', 3.0, '', 'c'),
+        ('p', 'M-14 14 L-6.5 6.5 M-13.7 11 L-14 14 L-11 13.7 M-8 5 L-8.75 8.75 L-5 8', 'n', 3.0, '', 'c', True),
     ),
     'passive': (
         ('p', 'M-20 8 L-5 8 L-5 17 L-20 17 ZM-20 9.8 L-5 9.8', 'f', 1.0, '', ''),
@@ -3157,14 +3161,14 @@ _ICONS = {
         ('p', 'M-20 12.5 L-5 12.5', 'n', 1.0, '3 3', ''),
     ),
     'plateau': (
-        ('p', 'M-14 7 L-5 7 L-5 9.2 L-14 9.2 Z', 'i', 0.0, '', ''),
-        ('p', 'M-17 11.4 L-8 11.4 L-8 13.6 L-17 13.6 Z', 'i', 0.0, '', ''),
-        ('p', 'M-20 15.8 L-11 15.8 L-11 18 L-20 18 Z', 'i', 0.0, '', ''),
+        ('p', 'M-14 7 L-5 7 L-5 9.2 L-14 9.2 Z', 'i', 0.0, '', '', True),
+        ('p', 'M-17 11.4 L-8 11.4 L-8 13.6 L-17 13.6 Z', 'i', 0.0, '', '', True),
+        ('p', 'M-20 15.8 L-11 15.8 L-11 18 L-20 18 Z', 'i', 0.0, '', '', True),
     ),
     'principle': (
         ('p', 'M-19.25 5.75 C-14.79 4.86 -10.21 4.86 -5.75 5.75 C-4.86 10.21 -4.86 14.79 -5.75 19.25 C-10.21 20.14 -14.79 20.14 -19.25 19.25 C-20.14 14.79 -20.14 10.21 -19.25 5.75 Z', 'f', 1.0, '', ''),
-        ('p', 'M-13.25 15.5 L-13.7 7.25 L-11.3 7.25 L-11.75 15.5 Z', 'i', 0.0, '', ''),
-        ('p', 'M-13.25 16.25 L-11.75 16.25 L-11.75 17.75 L-13.25 17.75 Z', 'i', 0.0, '', ''),
+        ('p', 'M-13.25 15.5 L-13.7 7.25 L-11.3 7.25 L-11.75 15.5 Z', 'i', 0.0, '', '', True),
+        ('p', 'M-13.25 16.25 L-11.75 16.25 L-11.75 17.75 L-13.25 17.75 Z', 'i', 0.0, '', '', True),
     ),
     'proc': (
         ('p', 'M-20 10.7 L-11 10.7 L-11 8 L-5 12.5 L-11 17 L-11 14.3 L-20 14.3 Z', 'f', 1.0, '', ''),
@@ -3300,23 +3304,26 @@ class _ArchimateBrush(object):
         return '<rect x="%s" y="%s" width="%s" height="%s"%s %s/>' % (_n(x), _n(y), _n(w), _n(h), r, a)
 
 
-    def _pen_shape(self, fn, x, y, w, h, pt, dx=0.0, dy=0.0, dashed=False):
+    def _pen_shape(self, fn, x, y, w, h, pt, dx=0.0, dy=0.0, dashed=False, nofill=False):
         """Draw a ported draw.io icon routine into box (x,y,w,h): strokes follow the
         style (dashed, colour, none), and ink fills use the stroke colour."""
         pen = _Pen(dashed or bool(pt["dash"]))
         fn(pen, w, h)
         ink = pt["stroke"]
-        inkfill = "#000000"  # draw.io fills the ink parts of these icons black, whatever the stroke
+        # the ink parts of a stand-alone symbol are filled with the strokeColor, its own alpha
+        # included (and fillOpacity / opacity, not strokeOpacity); with strokeColor=none they are black
+        inkfill = ink if ink != "none" else "#000000"
+        ink_fo = (pt["sop"] if (pt["sop"] is not None and ink != "none") else 1.0) * pt["falpha"] * pt["alpha"]
         fo = (pt["fop"] if pt["fop"] is not None else 1.0) * pt["falpha"] * pt["alpha"]
         so = (pt["sop"] if pt["sop"] is not None else 1.0) * pt["salpha"] * pt["alpha"]
         for pr in pen.prims:
-            sw = pt["sw"] * pr["w"]
+            sw = pr["w"] if pr["fixed"] else pt["sw"] * pr["w"]
             inked = ink != "none"
             if pr["mode"] == "f":
                 fill, stroked = (inkfill if pr["ink"] else pt["fill"]), False
                 attrs = 'fill="%s" stroke="none"' % fill
             else:
-                fill = "none" if pr["mode"] == "s" else (inkfill if pr["ink"] else pt["fill"])
+                fill = "none" if (pr["mode"] == "s" or (nofill and not pr["ink"])) else (inkfill if pr["ink"] else pt["fill"])
                 stroked = inked
                 if not inked:
                     if fill == "none":
@@ -3329,8 +3336,9 @@ class _ArchimateBrush(object):
                     if pr["dashed"]:
                         attrs += ' stroke-dasharray="%s"' % (pt["dash"] or "%s,%s" % (_n(3 * sw), _n(3 * sw)))
             # fill and stroke opacity (the colour's own alpha, fillOpacity / strokeOpacity, opacity)
-            if fill != "none" and fo < 0.999:
-                attrs += ' fill-opacity="%s"' % _n(max(fo, 0.0))
+            fo_ = ink_fo if (pr["ink"] and pr["mode"] != "s") else fo
+            if fill != "none" and fo_ < 0.999:
+                attrs += ' fill-opacity="%s"' % _n(max(fo_, 0.0))
             if stroked and so < 0.999:
                 attrs += ' stroke-opacity="%s"' % _n(max(so, 0.0))
             self.out.append('<path transform="translate(%s %s)" d="%s" %s/>'
@@ -3376,12 +3384,14 @@ class _ArchimateBrush(object):
         """Place harvested draw.io primitives (coordinates relative to (ox, oy))."""
         ink = colour or pt["stroke"]  # "none" when strokeColor=none: then nothing of the icon is inked
         out = []
-        for tag, data, fill, sw, dash, cap in prims:
+        for prim in prims:
+            tag, data, fill, sw, dash, cap = prim[:6]
+            fixed = len(prim) > 6 and prim[6]
             # draw.io fills "ink" shapes black when strokeColor=none, but draws no outlines then
             f = {"f": pt["fill"], "i": "#000000", "n": "none"}[fill]
             inked = sw != 0 and ink != "none"  # width 0: drawn with fill only
             if inked:
-                width = pt["sw"] * sw if scale_sw else sw
+                width = pt["sw"] * sw if scale_sw and not fixed else sw
                 at = 'fill="%s" stroke="%s" stroke-width="%s"' % (f, ink, _n(width))
             else:
                 at = 'fill="%s" stroke="none"' % f
@@ -3412,7 +3422,9 @@ class _ArchimateBrush(object):
         self.out.append('<path d="%s" %s/>' % (d, a))
         fn = _TECH_ICON.get(c.style.get("techType", "device"))
         if fn:
-            self._pen_shape(fn, x + w - 30, y + 15, 15, 15, pt)
+            # the technology box's facility and equipment icons are outlines only
+            self._pen_shape(fn, x + w - 30, y + 15, 15, 15, pt,
+                            nofill=c.style.get("techType") in ("facility", "equipment"))
 
     def _full_shape(self, name, c, x, y, w, h, pt):
         a = self._a(pt)
@@ -3423,15 +3435,16 @@ class _ArchimateBrush(object):
             self.out.append('<rect x="%s" y="%s" width="%s" height="%s" %s/>'
                             % (_n(x), _n(y), _n(w), _n(h), a))
             sa = self._a(pt, fill=False)
-            lines = []
+            lines = []  # one stroke each, as draw.io draws them
             if h >= 15:
-                lines.append("M%s %sL%s %s" % (_n(x), _n(y + 15), _n(x + (0.6 * w if name == "product" else w)), _n(y + 15)))
+                top = "M%s %sL%s %s" % (_n(x), _n(y + 15), _n(x + (0.6 * w if name == "product" else w)), _n(y + 15))
                 if name == "product":
-                    lines.append("L%s %s" % (_n(x + 0.6 * w), _n(y)))
+                    top += "L%s %s" % (_n(x + 0.6 * w), _n(y))
+                lines.append(top)
             if name == "contract" and h >= 30:
                 lines.append("M%s %sL%s %s" % (_n(x), _n(y + h - 15), _n(x + w), _n(y + h - 15)))
-            if lines:
-                self.out.append('<path d="%s" %s/>' % ("".join(lines), sa))
+            for ln in lines:
+                self.out.append('<path d="%s" %s/>' % (ln, sa))
             return
         if name == "location":  # a rectangle with the pin outline in its corner
             self.out.append('<rect x="%s" y="%s" width="%s" height="%s" %s/>' % (_n(x), _n(y), _n(w), _n(h), a))

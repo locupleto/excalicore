@@ -736,3 +736,49 @@ class TestReviewFourReproducers(unittest.TestCase):
                                          '<mxPoint x="0" y="0" as="sourcePoint"/><mxPoint x="100" y="0" as="targetPoint"/></mxGeometry></mxCell>' % extra)
         self.assertNotIn("<g opacity", edge(""))
         self.assertIn('<g opacity="0.5"', edge("opacityGroup=1;"))
+
+
+class TestReviewFiveReproducers(unittest.TestCase):
+    render = staticmethod(TestReviewTwoReproducers.render)
+    v = staticmethod(TestReviewTwoReproducers.v)
+
+    @staticmethod
+    def widths(svg: str, tag: str = "path|ellipse|rect") -> list:
+        return [float(m) for m in re.findall(r'<(?:%s)\b[^>]*?stroke-width="([\d.]+)"' % tag, svg)]
+
+    def test_driver_outer_circle_keeps_draw_io_fixed_width(self) -> None:
+        # mxArchiMate3Driver sets setStrokeWidth(2) for the ring: the style's strokeWidth=3 does not scale it
+        for style in ("shape=mxgraph.archimate3.application;appType=driver;strokeWidth=3;",
+                      "shape=mxgraph.archimate3.driver;strokeWidth=3;"):
+            svg = self.render(self.v("a", style, 0, 0, 100, 60))
+            self.assertIn(2.0, self.widths(svg), style)
+            self.assertNotIn(6.0, self.widths(svg), style)
+            self.assertIn(3.0, self.widths(svg), style)         # the spokes and the hub follow the style
+
+    def test_relative_icon_widths_still_follow_the_style(self) -> None:
+        one = self.widths(self.render(self.v("a", "shape=mxgraph.archimate3.application;appType=actor;", 0, 0, 100, 60)))
+        three = self.widths(self.render(self.v("a", "shape=mxgraph.archimate3.application;appType=actor;strokeWidth=3;", 0, 0, 100, 60)))
+        self.assertEqual([3 * w for w in one], three)
+
+    def test_standalone_symbol_ink_is_the_stroke_colour(self) -> None:
+        svg = self.render(self.v("a", "shape=mxgraph.archimate3.goal;strokeColor=#ff0000;", 0, 0, 100, 60))
+        self.assertIn('fill="#ff0000" stroke="#ff0000"', svg)
+        self.assertNotIn('fill="#000000"', svg.split("<g transform")[1])
+        # its own alpha rides along; strokeOpacity does not touch an ink fill
+        half = self.render(self.v("a", "shape=mxgraph.archimate3.goal;strokeColor=#ff000080;", 0, 0, 100, 60))
+        self.assertRegex(half, r'fill="#ff000080"|fill="#ff0000"[^>]*fill-opacity="0\.5')
+        so = self.render(self.v("a", "shape=mxgraph.archimate3.goal;strokeColor=#ff0000;strokeOpacity=50;", 0, 0, 100, 60))
+        self.assertNotRegex(so, r'fill="#ff0000"[^>]*fill-opacity')
+        # no stroke colour: the ink is black
+        none = self.render(self.v("a", "shape=mxgraph.archimate3.goal;strokeColor=none;", 0, 0, 100, 60))
+        self.assertIn('fill="#000000"', none)
+
+    def test_application_icons_keep_black_ink(self) -> None:
+        svg = self.render(self.v("a", "shape=mxgraph.archimate3.application;appType=driver;strokeColor=#ff0000;", 0, 0, 100, 60))
+        self.assertIn('fill="#000000" stroke="#ff0000"', svg)
+
+    def test_contract_lines_and_tech_outline_icons_follow_draw_io(self) -> None:
+        svg = self.render(self.v("a", "shape=mxgraph.archimate3.contract;", 0, 0, 100, 60))
+        self.assertEqual(len(re.findall(r'<path d="M0 \d+L100 \d+"', svg)), 2)
+        tech = self.render(self.v("a", "shape=mxgraph.archimate3.tech;techType=facility;fillColor=#99ffff;", 0, 0, 100, 60))
+        self.assertIn('fill="none"', tech.split("<g transform")[1].split("<path")[2])

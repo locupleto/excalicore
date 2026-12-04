@@ -305,9 +305,10 @@ def _join_fill_and_outline(prims):
         q = out[-1] if out else None
         if (q is not None and q.attrs["stroke"] == "none" and q.attrs["fill"] != "none"
                 and p.attrs["fill"] == "none" and p.attrs["stroke"] != "none"
+                and q.gid == p.gid                  # one compositing group, or they are two shapes
                 and all(abs(a - b) < 0.01 for a, b in zip(q.box, p.box))
                 and _outline_distance(q.pts, p.pts) <= OUTLINE_TOL):
-            j = Prim(q.pts, dict(p.attrs, fill=q.attrs["fill"], fo=q.attrs["fo"]), q.tag)
+            j = Prim(q.pts, dict(p.attrs, fill=q.attrs["fill"], fo=q.attrs["fo"]), q.tag, q.gid)
             out[-1] = j
         else:
             out.append(p)
@@ -320,7 +321,7 @@ def _anchor(prims, origin=None):
         return prims, (0.0, 0.0)
     x0 = min(p.box[0] for p in prims) if origin is None else origin[0]
     y0 = min(p.box[1] for p in prims) if origin is None else origin[1]
-    return [Prim([(a - x0, b - y0) for a, b in p.pts], p.attrs, p.tag) for p in prims], (x0, y0)
+    return [Prim([(a - x0, b - y0) for a, b in p.pts], p.attrs, p.tag, p.gid) for p in prims], (x0, y0)
 
 
 def _grid(pts, cell):
@@ -478,7 +479,7 @@ def _read(name):
 
 
 class TestAgainstDrawIo(unittest.TestCase):
-    def check(self, name: str, known_missing=None, known_extra=None, ordered=True, label_boxes=None) -> None:
+    def check(self, name: str, known_missing=None, known_extra=None, ordered=True, label_boxes=None, mutate=None) -> None:
         """known_missing / known_extra: {index: reason} of primitives we are known to draw differently
         (index into the export's / our list); every other one must match, in painting order.
         label_boxes: {index: ((w, h) of draw.io's, (w, h) of ours)} for the filled box behind a label,
@@ -486,6 +487,8 @@ class TestAgainstDrawIo(unittest.TestCase):
         our own measure): each must be the same box, in the same place and paint, with exactly these
         two sizes, and it is then compared like any other primitive."""
         ours_svg, ref_svg = _read(name)
+        if mutate is not None:           # lets a test break our output and watch this very pipeline notice
+            ours_svg = mutate(ours_svg)
         o = primitives(ours_svg)
         r = primitives(ref_svg)
         o, _ = _anchor(o)
@@ -549,6 +552,30 @@ class TestAgainstDrawIo(unittest.TestCase):
         match(a, primitives(one))
         self.assertTrue(groups_agree(a, primitives(one), list(pairs)))
 
+    def test_group_identity_survives_the_whole_reference_pipeline(self) -> None:
+        # splitting every multi-child opacity group into one group per child leaves every primitive
+        # and every opacity value as they were; only the compositing differs
+        def split(svg: str) -> str:
+            root = ET.fromstring(svg)
+            n = 0
+            for parent in list(root.iter()):
+                for k, g in reversed(list(enumerate(list(parent)))):
+                    if g.tag == NS + "g" and g.get("opacity") and len(g) > 1:
+                        parent.remove(g)
+                        for j, child in enumerate(list(g)):
+                            twin = ET.Element(g.tag, dict(g.attrib))
+                            twin.append(child)
+                            parent.insert(k + j, twin)
+                            n += 1
+            self.assertGreater(n, 1, "the mutation found no opacity group to split")
+            return ET.tostring(root, encoding="unicode")
+        self.check("opacity-group")
+        with self.assertRaises(AssertionError) as caught:
+            self.check("opacity-group", mutate=split)
+        # either the shape's fill and outline no longer join (they are no longer one layer) or the
+        # groups themselves are seen to differ: the identities reach the comparison
+        self.assertRegex(str(caught.exception), r"compositing groups|draw\.io draws these")
+
     def test_the_label_box_allowance_is_constrained(self) -> None:
         bad = {51: ((28.0, 14.0), (27.7, 13.2))}
         with self.assertRaises(AssertionError):
@@ -588,6 +615,15 @@ class TestAgainstDrawIo(unittest.TestCase):
 
     def test_archimate(self) -> None:
         self.check("archimate")
+
+    def test_archimate_icon_widths(self) -> None:
+        self.check("archimate-widths")
+
+    def test_archimate_standalone_symbols(self) -> None:
+        self.check("archimate-standalone")
+
+    def test_archimate_ink_colour(self) -> None:
+        self.check("archimate-ink")
 
     def test_bpmn_events(self) -> None:
         self.check("bpmn-events")

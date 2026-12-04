@@ -71,6 +71,20 @@ def grid(items, cols: int, cw: int, ch: int, w: int, h: int, x0: int = 20, y0: i
     return out
 
 
+_AM_TYPES = ["comp", "collab", "interface", "func", "interaction", "proc", "event", "serv", "passive",
+         "goal", "capability", "actor", "node", "equipment", "workPackage", "role", "contract",
+         "representation", "product", "deliverable", "plateau", "gap", "driver", "assess", "outcome",
+         "principle", "requirement", "constraint", "meaning", "amValue", "grouping", "artifact",
+         "sysSw", "location", "facility", "distribution", "material", "resource", "valueStream",
+         "course", "device", "path", "netw"]
+_AM_ARCHE = {"comp": "square", "collab": "square", "interface": "square", "func": "rounded",
+         "interaction": "rounded", "proc": "rounded", "event": "rounded", "serv": "rounded",
+         "goal": "oct", "capability": "rounded", "workPackage": "rounded", "driver": "oct",
+         "assess": "oct", "outcome": "oct", "principle": "oct", "requirement": "oct",
+         "constraint": "oct", "meaning": "oct", "amValue": "oct", "valueStream": "rounded",
+         "course": "rounded"}
+
+
 def cases() -> dict[str, str]:
     c: dict[str, str] = {}
 
@@ -138,18 +152,7 @@ def cases() -> dict[str, str]:
     ], 5, 130, 100, 100, 70))
 
     # --- ArchiMate: every type the application stencil carries ------------------------------
-    types = ["comp", "collab", "interface", "func", "interaction", "proc", "event", "serv", "passive",
-             "goal", "capability", "actor", "node", "equipment", "workPackage", "role", "contract",
-             "representation", "product", "deliverable", "plateau", "gap", "driver", "assess", "outcome",
-             "principle", "requirement", "constraint", "meaning", "amValue", "grouping", "artifact",
-             "sysSw", "location", "facility", "distribution", "material", "resource", "valueStream",
-             "course", "device", "path", "netw"]
-    arche = {"comp": "square", "collab": "square", "interface": "square", "func": "rounded",
-             "interaction": "rounded", "proc": "rounded", "event": "rounded", "serv": "rounded",
-             "goal": "oct", "capability": "rounded", "workPackage": "rounded", "driver": "oct",
-             "assess": "oct", "outcome": "oct", "principle": "oct", "requirement": "oct",
-             "constraint": "oct", "meaning": "oct", "amValue": "oct", "valueStream": "rounded",
-             "course": "rounded"}
+    types, arche = _AM_TYPES, _AM_ARCHE
     cells = []
     for k, t in enumerate(types):
         style = (f"shape=mxgraph.archimate3.application;appType={t};"
@@ -532,6 +535,35 @@ def cases() -> dict[str, str]:
             m.append(e(f"startArrow={k};startFill={fill};startSize=10;endArrow=none;html=1;rounded=0;",
                        sp=(x + 160, y), tp=(x + 280 + (0 if fill else 0), y)))
     c["markers"] = model(m)
+    # a non-default strokeWidth and a coloured strokeColor: draw.io sets some icon widths itself
+    # (setStrokeWidth(n)) and the stand-alone symbols take their ink from strokeColor
+    types, arche = _AM_TYPES, _AM_ARCHE
+    wide = []
+    for k, t in enumerate(types):
+        style = (f"shape=mxgraph.archimate3.application;appType={t};"
+                 f"archiType={arche.get(t, 'square')};fillColor=#99ffff;strokeColor=#aa0000;strokeWidth=3;")
+        wide.append(v(style, 20 + (k % 7) * 150, 20 + (k // 7) * 100, 130, 80))
+    c["archimate-widths"] = model(wide)
+    solo = ["actor", "artifact", "assess", "capability", "collaboration", "commNetw", "component",
+            "constraint", "contractSmall", "course", "deliverable", "device", "distribution", "driver",
+            "equipment", "event", "event2", "facility", "function", "gapIcon", "goal", "grouping",
+            "interaction", "interface", "locationIcon", "material", "network", "node", "outcome",
+            "passive", "path", "plateau", "principle", "process", "productSmall", "representation",
+            "representationSmall", "requirement", "resource", "role", "service", "sysSw", "valueStream",
+            "workPackage", "businessObject", "contract", "product", "location", "gap"]
+    solos = [v(f"shape=mxgraph.archimate3.{t};fillColor=#99ffff;strokeColor=#cc0000;strokeWidth=3;",
+               20 + (k % 7) * 150, 20 + (k // 7) * 110, 130, 90) for k, t in enumerate(solo)]
+    for k, t in enumerate(["sysSw", "device", "facility", "equipment", "plateau"]):
+        solos.append(v(f"shape=mxgraph.archimate3.tech;techType={t};fillColor=#99ffff;strokeColor=#cc0000;strokeWidth=3;",
+                       20 + ((len(solo) + k) % 7) * 150, 20 + ((len(solo) + k) // 7) * 110, 130, 90))
+    c["archimate-standalone"] = model(solos)
+    inks = []
+    for t in ["goal", "driver", "plateau", "principle", "network", "course", "workPackage"]:
+        for extra in ["strokeColor=#ff0000;", "strokeColor=none;", "strokeColor=#ff000080;",
+                      "strokeColor=#ff0000;strokeOpacity=50;fillOpacity=50;", "strokeColor=#ff0000;opacity=50;"]:
+            inks.append(f"shape=mxgraph.archimate3.{t};fillColor=#99ffff;{extra}")
+    c["archimate-ink"] = model(grid(inks, 5, 150, 110, 130, 90))
+
     return c
 
 
