@@ -268,18 +268,35 @@ class Diagram:
         ``mxfile`` lets a caller that rewrites the cells after building them
         (wraps them in ``<object>`` elements, enriches a label) draw and carry
         the rewritten file instead of the builder's own; it must describe the
-        same diagram. An edge's ``label_at`` (see :meth:`edge`) puts its label there in the
-        picture; the file itself keeps draw.io's own label position on the line.
+        same diagram. An edge's ``label_at`` (see :meth:`edge`: middle x, first baseline) puts its label
+        there in the picture; the file itself keeps draw.io's own label position on the line, and a
+        passed ``mxfile`` whose edge geometry already places the label is not overridden.
         """
         spots = {c.id: c.label_at for c in self._cells.values()
                  if c.kind == "edge" and c.label_at is not None}
-        return drawio_svg.render(
-            mxfile if mxfile is not None else self.to_mxfile(),
-            margin=margin, background=background, label_at=spots,
-        )
+        tree = mxfile if mxfile is not None else self.to_mxfile()
+        if mxfile is not None:
+            # a file passed in is authoritative: an edge whose own geometry places its label (a place
+            # along the line, a distance across it or an offset) keeps that; ``label_at`` only
+            # fills in for the edges the file leaves at draw.io's own default
+            for cell in tree.iter("mxCell"):
+                if cell.get("id") in spots and cell.get("edge") == "1":
+                    geo = cell.find("mxGeometry")
+                    if geo is not None and (_is_set(geo.get("x")) or _is_set(geo.get("y"))
+                                            or any(p.get("as") == "offset" for p in geo.findall("mxPoint"))):
+                        del spots[cell.get("id")]
+        # label_at is (middle x, first baseline), as it always was
+        return drawio_svg.render(tree, margin=margin, background=background, label_baseline_at=spots)
 
 
 # --- helpers ------------------------------------------------------------------
+
+
+def _is_set(value: str | None) -> bool:
+    try:
+        return value is not None and float(value) != 0.0
+    except ValueError:
+        return False
 
 
 def _box(box: Box) -> Box:

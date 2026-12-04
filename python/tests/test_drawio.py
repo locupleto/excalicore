@@ -931,3 +931,85 @@ class TestReviewEightReproducers(unittest.TestCase):
         page.render()
         pts = page._route(page.cells["e"])
         self.assertEqual(tuple(round(v, 2) for v in page._label_centre(page.cells["e"], pts)), (0.0, 100.0))
+
+
+class TestReviewNineReproducers(unittest.TestCase):
+    @staticmethod
+    def baselines(svg: str) -> list:
+        import re as _re
+        return [float(v) for v in _re.findall(r'<text[^>]* y="([\d.]+)"', svg)]
+
+    @staticmethod
+    def labelled(lines, **kw):
+        d = drawio.Diagram("Labels")
+        d.vertex("a", [], (0, 0, 50, 40))
+        d.vertex("b", [], (300, 0, 50, 40))
+        d.edge("e", "a", "b", [(50, 20), (300, 20)], lines, style={"fontSize": "12"}, **kw)
+        return d
+
+    def test_label_at_y_is_the_first_baseline(self) -> None:
+        d = self.labelled(["Label", "Technology", "[STRIDE]"], label_at=(150, 100))
+        self.assertEqual(self.baselines(d.to_svg().decode()), [100.0, 114.4, 128.8])
+        one = self.labelled(["Label"], label_at=(150, 100))
+        self.assertEqual(self.baselines(one.to_svg().decode()), [100.0])
+
+    def test_label_at_is_the_label_middle_x(self) -> None:
+        import re as _re
+        svg = self.labelled(["Label"], label_at=(150, 100)).to_svg().decode()
+        self.assertEqual(_re.findall(r'<text[^>]* x="([\d.]+)"', svg), ["150"])
+
+    def test_a_passed_mxfile_places_labels_by_its_own_geometry(self) -> None:
+        d = self.labelled(["Label"], label_at=(150, 100))
+        tree = d.to_mxfile()
+        geo = tree.find(".//mxCell[@id='e']/mxGeometry")
+        geo.set("x", "0.5")
+        geo.set("y", "0")
+        pinned = self.baselines(d.to_svg(mxfile=tree).decode())
+        from excalicore import drawio_svg
+        own = self.baselines(drawio_svg.render(tree).decode())
+        self.assertEqual(pinned, own)
+        self.assertNotEqual(pinned, [100.0])
+        # an edge the file leaves at draw.io's default still takes the builder's place
+        plain = self.labelled(["Label"], label_at=(150, 100))
+        self.assertEqual(self.baselines(plain.to_svg(mxfile=plain.to_mxfile()).decode()), [100.0])
+
+    def test_hidden_terminal_clears_edge_and_label_even_with_stored_points(self) -> None:
+        d = drawio.Diagram("Hidden")
+        d.vertex("a", ["hidden"], (0, 0, 100, 60))
+        d.vertex("b", ["visible"], (200, 0, 100, 60))
+        d.edge("e", "a", "b", [(100, 30), (200, 30)], ["flow"])
+        tree = d.to_mxfile()
+        tree.find(".//mxCell[@id='a']").set("visible", "0")
+        svg = d.to_svg(mxfile=tree).decode()
+        import re as _re
+        shown = _re.sub(r' content="[^"]*"', "", svg)
+        self.assertNotIn("flow", shown)
+        self.assertNotIn("<path", shown)
+        self.assertIn("visible", shown)
+        # an end that names nothing keeps its point
+        d2 = drawio.Diagram("Loose")
+        d2.vertex("b", ["visible"], (200, 0, 100, 60))
+        t2 = d2.to_mxfile()
+        root = t2.find(".//root")
+        ET.SubElement(root, "mxCell", id="x", value="kept", style="html=0;", edge="1", parent="1", target="b")
+        g = ET.SubElement(root.find("mxCell[@id='x']"), "mxGeometry", {"relative": "1", "as": "geometry"})
+        ET.SubElement(g, "mxPoint", {"x": "20", "y": "30", "as": "sourcePoint"})
+        shown2 = _re.sub(r' content="[^"]*"', "", d2.to_svg(mxfile=t2).decode())
+        self.assertIn("kept", shown2)
+
+    def test_native_cylinder_size_is_a_fraction_of_the_height(self) -> None:
+        import re as _re
+        for size, cap in (("0.15", 9), ("0.5", 30), ("0", 0), ("2", 60), ("-1", 0)):
+            d = drawio.Diagram("c")
+            d.vertex("v", [], (0, 0, 100, 60), style={"shape": "cylinder", "size": size})
+            svg = d.to_svg().decode()
+            self.assertIn(f"M0,{cap}C", svg, size)
+
+    def test_swimlane_line_switches_the_divider_off(self) -> None:
+        def divider(extra):
+            d = drawio.Diagram("s")
+            d.vertex("v", [], (0, 0, 200, 100), style=dict({"shape": "swimlane", "startSize": "24"}, **extra))
+            return "M0,24L200,24" in d.to_svg().decode()
+        self.assertTrue(divider({}))
+        self.assertTrue(divider({"swimlaneLine": "1"}))
+        self.assertFalse(divider({"swimlaneLine": "0"}))

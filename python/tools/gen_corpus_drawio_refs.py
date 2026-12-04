@@ -628,6 +628,32 @@ def cases() -> dict[str, str]:
     nr.insert(0, v("rounded=0;fillColor=none;", 0, 0, 10, 10, ""))
     c["edge-label-nonrelative"] = model(nr)
 
+    # an end that names a hidden terminal clears the edge even when the file gives the end a point; an
+    # end that names nothing keeps its point
+    c["hidden-with-points"] = model([
+        v("rounded=0;fillColor=#dae8fc;", 20, 20, 100, 60, "", id="hh1", attrs=' visible="0"'),
+        v("rounded=0;fillColor=#d5e8d4;", 220, 20, 100, 60, "", id="hv1"),
+        e("html=0;", "hh1", "hv1", sp=(120, 50), tp=(220, 50), id="he1").replace('value=""', 'value="gone"'),
+        v("rounded=0;fillColor=#d5e8d4;", 220, 140, 100, 60, "", id="hv2"),
+        e("html=0;", None, "hv2", sp=(20, 170), tp=(220, 170), id="he2").replace('value=""', 'value="kept"'),
+        v("rounded=0;fillColor=#dae8fc;", 20, 260, 100, 60, "", id="hh3", attrs=' visible="0"'),
+        v("rounded=0;fillColor=#d5e8d4;", 220, 260, 100, 60, "", id="hv3"),
+        e("html=1;", "hv3", "hh3", sp=(220, 290), tp=(120, 290), id="he3"),
+    ])
+
+    # the native cylinder's size is a fraction of the height; a swimlane's divider can be switched off
+    c["cylinder-size"] = model(grid([
+        "shape=cylinder;size=0.15;fillColor=#dae8fc;", "shape=cylinder;size=0.5;fillColor=#dae8fc;",
+        "shape=cylinder;size=0;fillColor=#dae8fc;", "shape=cylinder;size=2;fillColor=#dae8fc;",
+        "shape=cylinder;size=-1;fillColor=#dae8fc;",
+    ], 3, 160, 130, 100, 60))
+    c["swimlane-line"] = model(grid([
+        "swimlane;startSize=24;swimlaneLine=0;fillColor=#dae8fc;", "swimlane;startSize=24;swimlaneLine=1;fillColor=#dae8fc;",
+        "swimlane;startSize=24;swimlaneLine=0;rounded=1;fillColor=#dae8fc;swimlaneFillColor=#ffffff;",
+        "swimlane;startSize=24;horizontal=0;swimlaneLine=0;fillColor=#dae8fc;",
+        "swimlane;startSize=0;fixedHeader=1;fillColor=#dae8fc;",
+    ], 3, 240, 150, 200, 100))
+
     return c
 
 

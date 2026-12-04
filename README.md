@@ -234,7 +234,7 @@ shows the picture.
 Since v0.14.0 that picture is drawn by `excalicore.drawio_svg` (Python only),
 not by hand: shapes, connector routing (orthogonal, elbow, curved, line hops),
 arrowheads, ArchiMate, BPMN, C4 and UML shapes and Helvetica-wrapped labels,
-compared against draw.io's own export: `corpus/drawio/refs` holds 42 small
+compared against draw.io's own export: `corpus/drawio/refs` holds 45 small
 models with draw.io's SVG for each, and the tests check outlines, paint and
 label positions against them (labels agree to about a pixel, not exactly; line
 breaks may differ from a browser's). Raster overlays of larger diagrams differ

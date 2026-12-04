@@ -640,6 +640,15 @@ class TestAgainstDrawIo(unittest.TestCase):
         self.check("edge-label-nonrelative", label_boxes={i: ((16.0, 14.0), (16.1, 13.2)) for i in (2, 4, 6)})
         self.check_text("edge-label-nonrelative")
 
+    def test_hidden_terminals_clear_edges_that_have_points_too(self) -> None:
+        self.check("hidden-with-points", label_boxes={4: ((23.0, 14.0), (22.8, 13.2))})
+
+    def test_native_cylinder_size(self) -> None:
+        self.check("cylinder-size")
+
+    def test_swimlane_line(self) -> None:
+        self.check("swimlane-line")
+
     def test_native_cylinder(self) -> None:
         self.check("cylinder-native")
 

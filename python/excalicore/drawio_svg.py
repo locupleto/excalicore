@@ -3658,9 +3658,12 @@ class _Page(object):
     """Draws one draw.io page (an mxGraphModel) as SVG from the cells' own styles and
     geometry. Pure SVG 1.1 presentation attributes: Word, browsers and librsvg draw it."""
 
-    def __init__(self, model, margin=20, background="#ffffff", label_at=None):
+    def __init__(self, model, margin=20, background="#ffffff", label_at=None, label_baseline_at=None):
         self.model, self.margin, self.background = model, margin, background
         self.label_at = dict(label_at or {})   # edge id -> where its label is centred (absolute)
+        # edge id -> (middle x, first baseline) of its label: the builder's `label_at`, whose y has always
+        # been the baseline of the first line; converted to the block's centre once the lines are laid out
+        self.label_baseline_at = dict(label_baseline_at or {})
         self.cells, self.kids, self.top = {}, {}, []
         self.bb = None
         self._xf = []            # rotations (degrees, cx, cy) around what is being drawn
@@ -4020,7 +4023,7 @@ class _Page(object):
         elif shape == "cylinder3":
             self._cylinder(sg, x, y, w, h, c, a)
         elif shape == "cylinder":
-            self._cylinder_native(sg, x, y, w, h, a)
+            self._cylinder_native(sg, x, y, w, h, a, c.style)
         elif shape == "hexagon":
             self._hexagon(sg, x, y, w, h, c, a)
         elif shape == "ellipse":
@@ -4236,11 +4239,14 @@ class _Page(object):
         b["fill"] = "none"
         self._el(g, "path", d=build(_CYL_RIM, True), **b)
 
-    def _cylinder_native(self, g, x, y, w, h, a):
+    def _cylinder_native(self, g, x, y, w, h, a, st=None):
         """shape=cylinder, mxCylinder.redrawPath: a lip of min(40, round(h / 5)); the body's curves
         reach a third of the lip beyond the top and bottom, the front rim of the lid is a stroke of
         its own. With a fill the body is painted, then the rim; with none the rim comes first."""
         b = min(40.0, math.floor(h / 5.0 + 0.5))
+        sz = (st or {}).get("size")
+        if sz is not None:      # Graph.js's override: an explicit size is a fraction of the height
+            b = h * max(0.0, min(1.0, _f(sz, 0.0)))
         body = ("M%s,%sC%s,%s %s,%s %s,%sL%s,%sC%s,%s %s,%s %s,%sZ" % tuple(_n(v) for v in (
             x, y + b, x, y - b / 3.0, x + w, y - b / 3.0, x + w, y + b, x + w, y + h - b,
             x + w, y + h + b / 3.0, x, y + h + b / 3.0, x, y + h - b)))
@@ -4327,7 +4333,8 @@ class _Page(object):
         self._el(g, "path", d=head, stroke_miterlimit=10, **a)
         if has_body:
             self._el(g, "path", d=tail, stroke_miterlimit=10, **body)
-        self._el(g, "path", d=rule, stroke_miterlimit=10, **line)
+        if _js_is1(st, "swimlaneLine", 1) and start != 0:       # paintDivider: swimlaneLine=1 and a header
+            self._el(g, "path", d=rule, stroke_miterlimit=10, **line)
 
     # -- labels ------------------------------------------------------------------------------
     def _base(self, c, default_size):
@@ -4772,6 +4779,12 @@ class _Page(object):
         """The points the edge is drawn through: draw.io's own routing (its terminal points, port
         constraints and edge-style routers, ported from its source), or our simple reading of it
         for what the port leaves out (a box joined to itself, loose ends...)."""
+        # mxGraphView.updateEdgeState: an end that names a cell with no state (hidden) clears the whole
+        # edge, stored terminal points or not; an end that names nothing keeps its point
+        for ref in (c.src, c.tgt):
+            r = self.cells.get(ref) if ref else None
+            if r is not None and r.vertex and self._terminal(ref) is None:
+                return []
         try:
             ox, oy = self._origin(c)
             term = {}
@@ -5151,6 +5164,12 @@ class _Page(object):
         where draw.io puts it, on the line."""
         if c.id in self.label_at:
             return self.label_at[c.id]
+        if c.id in self.label_baseline_at:
+            x, y = self.label_baseline_at[c.id]
+            laid = self._lay(self._lines(c, self._base(c, 11)), self._edge_label_width(c), "center")
+            if laid:
+                return (x, y - _BASE * laid[0]["fs"] + sum(ln["h"] for ln in laid) / 2.0)
+            return (x, y)
         return self._label_point(pts, c.x, c.y, c.geo is None or c.rel, c.off)
 
     def _edge_label_width(self, c):
@@ -5217,14 +5236,17 @@ def _model_of(mxfile: ET.Element) -> ET.Element:
 
 
 def render(mxfile: ET.Element, *, margin: float = 20.0, background: str | None = "#ffffff",
-           editable: bool = True, label_at: dict | None = None) -> bytes:
+           editable: bool = True, label_at: dict | None = None,
+           label_baseline_at: dict | None = None) -> bytes:
     """The first page of ``mxfile`` painted as SVG, from the cells' own styles.
 
     With ``editable`` the root's ``content`` attribute carries the whole ``mxfile``,
     which is draw.io's convention for an editable SVG. ``label_at`` maps an edge id to the point its
-    label is centred on in the picture (the file itself places a label on the line).
+    label is centred on in the picture (the file itself places a label on the line); ``label_baseline_at``
+    maps an edge id to (middle x, first baseline) instead, which is what the builder's ``label_at`` means.
     """
-    page = _Page(_model_of(mxfile), margin=margin, background=background, label_at=label_at)
+    page = _Page(_model_of(mxfile), margin=margin, background=background, label_at=label_at,
+                 label_baseline_at=label_baseline_at)
     svg = page.render()
     if editable:
         svg.set("content", ET.tostring(mxfile, encoding="unicode"))
