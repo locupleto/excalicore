@@ -482,7 +482,8 @@ def _place_geo(g, pbox):
 
     def num(v):
         return _f(v, 0.0)
-    x, y, w, h = num(g.get("x")), num(g.get("y")), num(g.get("width")), num(g.get("height"))
+    # draw.io paints nothing for a negative extent, and SVG has no negative sizes: such a box has none
+    x, y, w, h = num(g.get("x")), num(g.get("y")), max(0.0, num(g.get("width"))), max(0.0, num(g.get("height")))
     px, py, pw, ph = pbox if pbox else (0.0, 0.0, 0.0, 0.0)
     if g.get("relative") == "1" and pbox:
         ox = oy = 0.0
@@ -3692,7 +3693,7 @@ class _Page(object):
             c.geo = g
             c.rel = g is not None and g.get("relative") == "1"
             c.x, c.y = _f(g.get("x") if g is not None else 0), _f(g.get("y") if g is not None else 0)
-            c.wd, c.ht = (_f(g.get("width")), _f(g.get("height"))) if g is not None else (0, 0)
+            c.wd, c.ht = (max(0.0, _f(g.get("width"))), max(0.0, _f(g.get("height")))) if g is not None else (0, 0)
             c.pts, c.sp, c.tp, c.off = [], None, None, (0.0, 0.0)
             if g is not None:
                 for arr in g.findall("Array"):
@@ -3884,8 +3885,10 @@ class _Page(object):
             return "browser"
         if s == "mxgraph.c4.mobiledevicecontainer":
             return "mobile"
-        if s in ("cylinder3", "cylinder"):
+        if s == "cylinder3":
             return "cylinder3"
+        if s == "cylinder":
+            return "cylinder"
         if s == "hexagon":
             return "hexagon"
         if s == "ellipse":
@@ -4016,6 +4019,8 @@ class _Page(object):
             self._mobile(sg, x, y, w, h, c)
         elif shape == "cylinder3":
             self._cylinder(sg, x, y, w, h, c, a)
+        elif shape == "cylinder":
+            self._cylinder_native(sg, x, y, w, h, a)
         elif shape == "hexagon":
             self._hexagon(sg, x, y, w, h, c, a)
         elif shape == "ellipse":
@@ -4230,6 +4235,25 @@ class _Page(object):
         b = dict(a)
         b["fill"] = "none"
         self._el(g, "path", d=build(_CYL_RIM, True), **b)
+
+    def _cylinder_native(self, g, x, y, w, h, a):
+        """shape=cylinder, mxCylinder.redrawPath: a lip of min(40, round(h / 5)); the body's curves
+        reach a third of the lip beyond the top and bottom, the front rim of the lid is a stroke of
+        its own. With a fill the body is painted, then the rim; with none the rim comes first."""
+        b = min(40.0, math.floor(h / 5.0 + 0.5))
+        body = ("M%s,%sC%s,%s %s,%s %s,%sL%s,%sC%s,%s %s,%s %s,%sZ" % tuple(_n(v) for v in (
+            x, y + b, x, y - b / 3.0, x + w, y - b / 3.0, x + w, y + b, x + w, y + h - b,
+            x + w, y + h + b / 3.0, x, y + h + b / 3.0, x, y + h - b)))
+        rim = "M%s,%sC%s,%s %s,%s %s,%s" % tuple(_n(v) for v in (x, y + b, x, y + 2 * b, x + w, y + 2 * b, x + w, y + b))
+        line = dict(a)
+        line["fill"] = "none"
+        line.pop("fill-opacity", None)
+        if a.get("fill", "none") == "none":
+            self._el(g, "path", d=rim, **line)
+            self._el(g, "path", d=body, **a)
+        else:
+            self._el(g, "path", d=body, **a)
+            self._el(g, "path", d=rim, **line)
 
     def _hexagon(self, g, x, y, w, h, c, a):
         st = c.style
@@ -4448,7 +4472,8 @@ class _Page(object):
         s = _f(st.get("spacing"), 2)
         sl, sr = _f(st.get("spacingLeft")), _f(st.get("spacingRight"))
         sT, sB = _f(st.get("spacingTop")), _f(st.get("spacingBottom"))
-        wrap = st.get("whiteSpace") == "wrap" if edge_width is None else True
+        # an edge label wraps only at a width it was given (never at its zero-size box)
+        wrap = (edge_width is not None) if c.edge else (st.get("whiteSpace") == "wrap" if edge_width is None else True)
         align = st.get("align", "center")
         valign = st.get("verticalAlign", "middle")
         fixed = getattr(self, "_label_fixed_width", False)   # labelWidth: the box is the text's width
@@ -5119,6 +5144,20 @@ class _Page(object):
             return self.label_at[c.id]
         return self._label_point(pts, c.x, c.y, c.geo is None or c.rel, c.off)
 
+    def _edge_label_width(self, c):
+        """The width an edge label wraps at, or None when it does not wrap. mxCellRenderer.getLabelBounds
+        gives an edge's label the geometry's width (never negative), replaced by labelWidth when the
+        style has one, and no spacing comes off it (rotateLabelBounds is skipped for edges); the text
+        then wraps at that width plus 2. With neither set that is 2 px, as draw.io's export has it:
+        the label breaks between every word."""
+        if c.style.get("whiteSpace") != "wrap":
+            return None
+        w = c.wd
+        lw = c.style.get("labelWidth")
+        if lw not in (None, ""):
+            w = _f(lw, 0.0)
+        return (max(0.0, w) if w == w else 0.0) + 2
+
     def edge_geometry(self, cid):
         """(points, label box or None) of an edge as the picture draws it."""
         c = self.cells[cid]
@@ -5129,8 +5168,7 @@ class _Page(object):
         lines = self._lines(c, base)
         if lines and pts:
             lx, ly = self._label_centre(c, pts)
-            width = c.wd + 2 if c.style.get("whiteSpace") == "wrap" and c.wd > 0 else None
-            laid = self._lay(lines, width, "center")
+            laid = self._lay(lines, self._edge_label_width(c), "center")
             bw = max([ln["w"] for ln in laid] or [0])
             bh = sum(ln["h"] for ln in laid)
             box = (lx - bw / 2.0, ly - bh / 2.0, bw, bh)
@@ -5145,7 +5183,7 @@ class _Page(object):
             return
         g = self._text_group(g, c)
         lx, ly = self._label_centre(c, pts)
-        width = c.wd + 2 if st.get("whiteSpace") == "wrap" and c.wd > 0 else None
+        width = self._edge_label_width(c)
         self._label_fixed_width = False
         self._label_pos = ("center", "middle")
         self._text_in(g, c, lines, (lx, ly, 0.0, 0.0), st.get("html") == "1", edge_width=width)

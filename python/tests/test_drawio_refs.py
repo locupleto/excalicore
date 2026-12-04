@@ -631,6 +631,28 @@ class TestAgainstDrawIo(unittest.TestCase):
     def test_rounded_rhombus(self) -> None:
         self.check("rhombus-rounded")
 
+    def test_native_cylinder(self) -> None:
+        self.check("cylinder-native")
+
+    def test_edge_label_wrapping_width(self) -> None:
+        """draw.io lays a wrapped edge label out in a box of labelWidth (else the geometry's width, else
+        nothing) plus 2 px: the export's flex container carries that width. The breaks themselves are a
+        browser's, so what is compared is the width we wrap at."""
+        ours_svg, ref_svg = _read("edge-label-wrap")
+        want = [float(w) for w in re.findall(
+            r"justify-content: unsafe center; width: ([\d.]+)px; height: 1px", ref_svg)]
+        model = ET.fromstring((REFS / "edge-label-wrap.drawio").read_text(encoding="utf-8"))
+        page = drawio_svg._Page(drawio_svg._model_of(model), margin=0, background=None, label_at=None)
+        page.render()
+        got = [page._edge_label_width(page.cells[f"ew{k}"]) for k in range(len(want))]
+        self.assertEqual(len(want), 6)
+        self.assertEqual(got, want)
+        # and the picture breaks where that width says: the whole label on one line in a 122 px box,
+        # one word per line in the two 2 px ones
+        strings = [t[0] for t in texts(ours_svg)]
+        self.assertEqual(strings[0], "Sends data to service")
+        self.assertGreaterEqual(strings.count("service"), 2)
+
     def test_bpmn_events(self) -> None:
         self.check("bpmn-events")
 

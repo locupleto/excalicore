@@ -585,6 +585,25 @@ def cases() -> dict[str, str]:
         "rhombus;rounded=0;arcSize=50;", "rhombus;rounded=1;arcSize=100;strokeWidth=3;fillColor=#dae8fc;",
     ], 3, 160, 110, 100, 60))
 
+    # an edge label's wrapping width: labelWidth, else the geometry's width, else none (2 px)
+    ew = []
+    for k, (st, gw) in enumerate([("labelWidth=120;", None), ("", 60), ("labelWidth=80;", 200),
+                                  ("", None), ("labelWidth=0;", 90), ("labelWidth=150;spacing=10;", None)]):
+        y = 40 + k * 60
+        cell = e("html=0;whiteSpace=wrap;endArrow=none;" + st, sp=(40, y), tp=(340, y), id=f"ew{k}")
+        cell = cell.replace('value=""', 'value="Sends data to service"')
+        if gw is not None:
+            cell = cell.replace('<mxGeometry relative="1"', f'<mxGeometry relative="1" width="{gw}"')
+        ew.append(cell)
+    c["edge-label-wrap"] = model(ew)
+
+    # the native cylinder (mxCylinder), not cylinder3
+    c["cylinder-native"] = model(grid([
+        "shape=cylinder;fillColor=#dae8fc;", "shape=cylinder;fillColor=none;", "shape=cylinder;strokeWidth=3;fillColor=#dae8fc;",
+        "shape=cylinder;fillColor=#dae8fc;dashed=1;", "shape=cylinder3;fillColor=#dae8fc;",
+    ], 3, 160, 130, 100, 60) + [v("shape=cylinder;fillColor=#dae8fc;", 20, 300, 60, 220),
+                               v("shape=cylinder;fillColor=#dae8fc;", 120, 300, 140, 30)])
+
     return c
 
 
@@ -596,7 +615,7 @@ def drawio_version() -> str:
         return "unknown"
 
 
-RAW = ("wrap-plain",)       # exports kept with their <switch> (draw.io lays these labels out in a browser)
+RAW = ("wrap-plain", "edge-label-wrap")       # exports kept with their <switch> (draw.io lays these labels out in a browser)
 
 
 def export(src: Path, dst: Path, raw: bool = False) -> None:

@@ -830,3 +830,65 @@ class TestReviewSixReproducers(unittest.TestCase):
         self.assertRegex(rounded, r'<path d="M[^"]*Q')
         flat = self.render(TestReviewTwoReproducers.v("a", "rhombus;rounded=1;arcSize=0;", 0, 0, 100, 60))
         self.assertNotRegex(flat, r"<path d=\"M[^\"]*Q")
+
+
+class TestReviewSevenReproducers(unittest.TestCase):
+    def test_edge_label_wraps_at_label_width(self) -> None:
+        import re as _re
+        d = drawio.Diagram("Edge label")
+        d.vertex("a", [], (0, 0, 50, 40))
+        d.vertex("b", [], (300, 0, 50, 40))
+        d.edge("e", "a", "b", [(50, 20), (300, 20)], ["Sends data to service"],
+               style={"whiteSpace": "wrap", "labelWidth": "120"})
+        svg = d.to_svg().decode()
+        self.assertEqual(len(_re.findall(r"<text", svg)), 1)
+        self.assertIn("Sends data to service", svg)
+
+    def test_edge_label_without_a_width_breaks_between_words_like_draw_io(self) -> None:
+        # draw.io's export gives the label a 2 px box (geometry width 0 + 2)
+        d = drawio.Diagram("Edge label")
+        d.vertex("a", [], (0, 0, 50, 40))
+        d.vertex("b", [], (300, 0, 50, 40))
+        d.edge("e", "a", "b", [(50, 20), (300, 20)], ["Sends data to service"], style={"whiteSpace": "wrap"})
+        svg = d.to_svg().decode()
+        self.assertEqual(svg.count("<text"), 4)
+
+    def test_edge_geometry_reports_the_wrapped_box(self) -> None:
+        from excalicore import drawio_svg
+        ds = []
+        for style in ({"whiteSpace": "wrap", "labelWidth": "120"}, {"whiteSpace": "wrap"}):
+            d = drawio.Diagram("Edge label")
+            d.vertex("a", [], (0, 0, 50, 40))
+            d.vertex("b", [], (300, 0, 50, 40))
+            d.edge("e", "a", "b", [(50, 20), (300, 20)], ["Sends data to service"], style=style)
+            page = drawio_svg._Page(drawio_svg._model_of(d.to_mxfile()), margin=0, background=None, label_at=None)
+            page.render()
+            ds.append(page.edge_geometry("e")[1])
+        wide, narrow = ds
+        self.assertGreater(wide[2], 90)
+        self.assertLess(wide[3], 20)             # one line
+        self.assertGreater(narrow[3], 40)         # four lines
+
+    def test_native_cylinder_has_its_own_painter(self) -> None:
+        d = drawio.Diagram("Store")
+        d.vertex("v", [], (0, 0, 100, 60), style={"shape": "cylinder"})
+        svg = d.to_svg().decode()
+        self.assertIn("M0,12C0,-4 100,-4 100,12L100,48C100,64 0,64 0,48Z", svg)
+        self.assertIn("M0,12C0,24 100,24 100,12", svg)
+        b = drawio.Diagram("Store")
+        b.vertex("v", [], (0, 0, 100, 60), shape="cylinder")      # the builder's own kind stays cylinder3
+        self.assertNotEqual(b.to_svg(), d.to_svg())
+        self.assertIn("C0,4.48", b.to_svg().decode())
+
+    def test_negative_extents_never_reach_the_svg(self) -> None:
+        import re as _re
+        for geo in ((0, 0, -100, 60), (0, 0, 100, -60), (0, 0, -100, -60)):
+            for shape in ("ellipse", "rect", "rhombus", "cylinder"):
+                d = drawio.Diagram("g")
+                d.vertex("v", ["Label"], geo, style={"shape": shape})
+                self.assertIsNone(_re.search(r'\s(?:width|height|rx|ry)="-', d.to_svg().decode()), (geo, shape))
+        from excalicore import drawio_svg
+        m = ET.fromstring('<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                          '<mxCell id="v" value="L" style="ellipse;" vertex="1" parent="1"><mxGeometry x="0" y="0" width="-100" height="-60" as="geometry"/></mxCell>'
+                          '</root></mxGraphModel></diagram></mxfile>')
+        self.assertIsNone(_re.search(r'\s(?:width|height|rx|ry)="-', drawio_svg.render(m).decode()))
