@@ -2033,6 +2033,57 @@ def _rt_entity_relation(estyle, b, c, ctrl, e, abs_pts):
             e.append(ll)
 
 
+def _rt_loop(estyle, b, c, ctrl, e, abs_pts):
+    """mxEdgeStyle.Loop: a loop out of one side of the source and back. With both ends fixed it only
+    passes the control points on; otherwise the first control point (when it lies outside the source)
+    decides the side and the reach, else the style's direction (west unless set) and segment (10)."""
+    if abs_pts[0] is not None and abs_pts[-1] is not None:
+        for q in ctrl:
+            e.append(tuple(q))
+        return
+    if b is None:
+        return
+    pt = ctrl[0] if ctrl else None
+    if pt is not None and _rt_contains(b, pt[0], pt[1]):
+        pt = None
+    x = dx = y = dy = 0.0
+    seg = _sv_num(estyle.get("segment"), 10.0)
+    d = estyle.get("direction", "west")
+    if d in ("north", "south"):
+        x, dx = b.rcx(), seg
+    else:
+        y, dy = b.rcy(), seg
+    if pt is None or pt[0] < b.x or pt[0] > b.x + b.w:
+        if pt is not None:
+            x = pt[0]
+            dy = max(abs(y - pt[1]), dy)
+        elif d == "north":
+            y = b.y - 2 * dx
+        elif d == "south":
+            y = b.y + b.h + 2 * dx
+        else:
+            x = b.x - 2 * dy if d == "east" else b.x + b.w + 2 * dy
+    else:
+        x = b.rcx()
+        dx = max(abs(x - pt[0]), dy)
+        y = pt[1]
+        dy = 0.0
+    e.append((x - dx, y - dy))
+    e.append((x + dx, y + dy))
+
+
+def _rt_loop_enabled(st, ctrl, same):
+    """mxGraphView.isLoopStyleEnabled: a loop router for an edge from a terminal to itself, with fewer
+    than two control points and, under orthogonalLoop, no connection point on either end."""
+    if len(ctrl) >= 2:
+        return False
+    ol = _js_val(st, "orthogonalLoop")
+    if ol is not None and _js_true(ol) and any(
+            _js_val(st, k + "X") is not None and _js_val(st, k + "Y") is not None for k in ("exit", "entry")):
+        return False
+    return bool(same)
+
+
 _EDGE_STYLES = {"orthogonalEdgeStyle": _rt_orth, "elbowEdgeStyle": _rt_elbow, "sideToSideEdgeStyle": _rt_side_to_side,
                 "topToBottomEdgeStyle": _rt_top_to_bottom, "segmentEdgeStyle": _rt_segment,
                 "entityRelationEdgeStyle": _rt_entity_relation}
@@ -2043,7 +2094,7 @@ def _sv_num(v, default):
     return _f(v, default) if v not in (None, "") else default
 
 
-def _dio_path(st, S, T, ctrl, term=None, S0=None, T0=None):
+def _dio_path(st, S, T, ctrl, term=None, S0=None, T0=None, same=False):
     """The polyline draw.io draws for an edge with style dict `st`, end states S and T (_RS, or None
     for a loose end), waypoints `ctrl` (absolute) and loose-end points `term` ({"sourcePoint": (x, y),
     "targetPoint": (x, y)}): terminal points, the style's router, floating ends. Raises
@@ -2059,10 +2110,24 @@ def _dio_path(st, S, T, ctrl, term=None, S0=None, T0=None):
     # `none` names no router in draw.io's registry: the edge is routed by its waypoints alone, but its
     # ends still go through the terminal-point pipeline (rotation, flips, ports), as with noEdgeStyle.
     name = None if st.get("noEdgeStyle") == "1" or st.get("edgeStyle") == "none" else st.get("edgeStyle")
-    fn = _EDGE_STYLES.get(name)
-    if name and fn is None:
-        raise NotImplementedError(name)
     ctrl = list(ctrl)
+    plain = _EDGE_STYLES.get(name)          # what isOrthogonal sees: the style as if no loop were met
+    if name and plain is None:
+        pass_name = name                    # an unknown router: only a loop can still be drawn
+    else:
+        pass_name = None
+    if _rt_loop_enabled(st, ctrl, same):
+        lname = st.get("loop")
+        if lname is None or lname == "loop":
+            fn = _rt_loop
+        else:
+            fn = _EDGE_STYLES.get(lname)
+            if fn is None:
+                raise NotImplementedError(lname)
+    else:
+        fn = plain
+        if pass_name:
+            raise NotImplementedError(pass_name)
 
     def fixed(pre, s):
         if s is not None and s.style.get("perimeter") == "centerPerimeter":
@@ -2084,7 +2149,7 @@ def _dio_path(st, S, T, ctrl, term=None, S0=None, T0=None):
     else:
         e = [p0] + list(ctrl)
     e.append(pn)
-    orth = _rt_is_orthogonal(st, fn)
+    orth = _rt_is_orthogonal(st, plain)
 
     def nextpt(is_source, other):
         d = None
@@ -3970,8 +4035,12 @@ class _Page(object):
                 self._el(sg, "path", d="M %s %s L %s %s" % (_fx(x), _fx(y + h / 2.0), _fx(x + w),
                                                             _fx(y + h / 2.0)), **ln)
         elif shape == "rhombus":
-            self._el(sg, "polygon", points=self._pts([(x + w / 2, y), (x + w, y + h / 2),
-                                                     (x + w / 2, y + h), (x, y + h / 2)]), **a)
+            pts = [(x + w / 2, y), (x + w, y + h / 2), (x + w / 2, y + h), (x, y + h / 2)]
+            if st.get("rounded") == "1":
+                # mxRhombus: addPoints with isRounded and arcSize / 2 (arcSize 20 unless set)
+                self._el(sg, "path", d=_poly_path(pts, _f(st.get("arcSize"), 20) / 2.0), **a)
+            else:
+                self._el(sg, "polygon", points=self._pts(pts), **a)
         elif shape == "triangle":
             # mxTriangle always paints the east-pointing triangle; direction and flips turn the box
             # (_sv_shape_turn), so applying the direction here again would turn it twice.
@@ -4689,10 +4758,9 @@ class _Page(object):
             S = self._rstate(c.src, sty0.get("sourcePort"))
             T = self._rstate(c.tgt, sty0.get("targetPort"))
             S0, T0 = self._rstate(c.src), self._rstate(c.tgt)
-            if S is not None and self._visible(c.src) == self._visible(c.tgt) and not c.pts:
-                raise NotImplementedError("loop")
+            same = bool(c.src) and self._visible(c.src) == self._visible(c.tgt) and S0 is not None
             out = _dio_path(_sty(c.mx.get("style")), S, T,
-                            [(px + ox, py + oy) for px, py in c.pts], term, S0, T0)
+                            [(px + ox, py + oy) for px, py in c.pts], term, S0, T0, same)
             if len(out) >= 2 and all(math.isfinite(a) and math.isfinite(b) for a, b in out):
                 return out
         except (NotImplementedError, KeyError, ValueError, ZeroDivisionError, IndexError,
@@ -4732,9 +4800,9 @@ class _Page(object):
                 tp, tsd = self._facing(t, toward, wps, s, True)
             elif toward is not None:
                 tp = self._perimeter(t, *toward)
-        if s is not None and s is t and not wps and st.get("exitX") is None \
-                and st.get("entryX") is None:
-            return self._loop(s, st)
+        if s is not None and s is t and _rt_loop_enabled(
+                _sty(c.mx.get("style")), wps, True) and sp is None and tp is None:
+            return self._loop(s, c, wps)
         if sp is None or tp is None:
             return []
         pts = [sp] + wps + [tp]
@@ -4756,21 +4824,16 @@ class _Page(object):
                 out.append(p)
         return out
 
-    def _loop(self, c, st):
-        """draw.io's loop for a line from a box to itself: out of one side and back."""
-        x, y, w, h = self.box(c)
-        seg = _f(st.get("segment"), 10)
-        d = st.get("direction", "west")
-        cx, cy = x + w / 2.0, y + h / 2.0
-        if d == "north":
-            return [(cx - seg, y), (cx - seg, y - 2 * seg), (cx + seg, y - 2 * seg), (cx + seg, y)]
-        if d == "south":
-            return [(cx - seg, y + h), (cx - seg, y + h + 2 * seg), (cx + seg, y + h + 2 * seg),
-                    (cx + seg, y + h)]
-        if d == "east":
-            return [(x, cy - seg), (x - 2 * seg, cy - seg), (x - 2 * seg, cy + seg), (x, cy + seg)]
-        return [(x + w, cy - seg), (x + w + 2 * seg, cy - seg), (x + w + 2 * seg, cy + seg),
-                (x + w, cy + seg)]
+    def _loop(self, s, c, wps):
+        """The loop router (mxEdgeStyle.Loop) for a box joined to itself, its ends where the loop's
+        first and last point meet the terminal's own outline (not a rectangle's, whatever the shape)."""
+        x, y, w, h = self.box(s)
+        r = _RS(x, y, w, h, _sty(s.mx.get("style")))
+        pts = []
+        _rt_loop(_sty(c.mx.get("style")), r, r, wps, pts, [None, None])
+        if len(pts) < 2:
+            return []
+        return [self._perimeter(s, *pts[0])] + pts + [self._perimeter(s, *pts[-1])]
 
     def _centre(self, c):
         x, y, w, h = self.box(c)

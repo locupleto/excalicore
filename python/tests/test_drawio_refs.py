@@ -625,6 +625,12 @@ class TestAgainstDrawIo(unittest.TestCase):
     def test_archimate_ink_colour(self) -> None:
         self.check("archimate-ink")
 
+    def test_self_loops_on_every_terminal_shape(self) -> None:
+        self.check("loops")
+
+    def test_rounded_rhombus(self) -> None:
+        self.check("rhombus-rounded")
+
     def test_bpmn_events(self) -> None:
         self.check("bpmn-events")
 

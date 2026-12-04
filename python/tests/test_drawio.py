@@ -782,3 +782,51 @@ class TestReviewFiveReproducers(unittest.TestCase):
         self.assertEqual(len(re.findall(r'<path d="M0 \d+L100 \d+"', svg)), 2)
         tech = self.render(self.v("a", "shape=mxgraph.archimate3.tech;techType=facility;fillColor=#99ffff;", 0, 0, 100, 60))
         self.assertIn('fill="none"', tech.split("<g transform")[1].split("<path")[2])
+
+
+class TestReviewSixReproducers(unittest.TestCase):
+    render = staticmethod(TestReviewTwoReproducers.render)
+
+    @staticmethod
+    def route(vstyle: str, estyle: str, pts, extra_cells: str = "") -> list:
+        from excalicore import drawio_svg
+        pp = "".join(f'<mxPoint x="{a}" y="{b}"/>' for a, b in pts)
+        arr = f'<Array as="points">{pp}</Array>' if pts else ""
+        cells = (f'<mxCell id="v" value="" style="{vstyle}" vertex="1" parent="1"><mxGeometry x="0" y="0" width="100" height="60" as="geometry"/></mxCell>'
+                 f'<mxCell id="e" style="{estyle}" edge="1" parent="1" source="v" target="v"><mxGeometry relative="1" as="geometry">{arr}</mxGeometry></mxCell>')
+        model = ET.fromstring('<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                              + cells + '</root></mxGraphModel></diagram></mxfile>')
+        page = drawio_svg._Page(drawio_svg._model_of(model), margin=0, background=None, label_at=None)
+        page.render()
+        return [tuple(round(v, 2) for v in p) for p in page._route(page.cells["e"])]
+
+    def test_self_loop_with_one_control_point_is_a_loop(self) -> None:
+        got = self.route("rounded=0;", "edgeStyle=orthogonalEdgeStyle;endArrow=open;", [(160, 30)])
+        self.assertEqual(got, [(100, 20), (160, 20), (160, 40), (100, 40)])
+
+    def test_self_loop_ends_follow_the_terminal_outline(self) -> None:
+        ell = self.route("ellipse;", "endArrow=open;", [])
+        self.assertEqual(len(ell), 4)
+        for x, y in (ell[0], ell[-1]):          # on the ellipse, not on its bounding rectangle
+            self.assertAlmostEqual(((x - 50) / 50) ** 2 + ((y - 30) / 30) ** 2, 1.0, places=3)
+        rh = self.route("rhombus;", "endArrow=open;", [(160, 30)])
+        for x, y in (rh[0], rh[-1]):
+            self.assertAlmostEqual(abs(x - 50) / 50 + abs(y - 30) / 30, 1.0, places=3)
+
+    def test_loop_selection_follows_is_loop_style_enabled(self) -> None:
+        # two control points: no loop router, the ordinary edge style routes
+        two = self.route("rounded=0;", "edgeStyle=orthogonalEdgeStyle;", [(160, 5), (200, 50)])
+        self.assertNotEqual(two, self.route("rounded=0;", "edgeStyle=orthogonalEdgeStyle;", [(160, 5)]))
+        # orthogonalLoop with a connection point on one end: not a loop either
+        fixed = self.route("rounded=0;", "edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;exitX=1;exitY=0.25;exitDx=0;exitDy=0;", [(160, 30)])
+        plain = self.route("rounded=0;", "edgeStyle=orthogonalEdgeStyle;", [(160, 30)])
+        self.assertNotEqual(fixed, plain)
+
+    def test_rounded_rhombus_rounds_its_corners(self) -> None:
+        sharp = self.render(TestReviewTwoReproducers.v("a", "rhombus;rounded=0;arcSize=20;", 0, 0, 100, 60))
+        rounded = self.render(TestReviewTwoReproducers.v("a", "rhombus;rounded=1;arcSize=20;", 0, 0, 100, 60))
+        self.assertNotEqual(sharp, rounded)
+        self.assertIn("<polygon", sharp)
+        self.assertRegex(rounded, r'<path d="M[^"]*Q')
+        flat = self.render(TestReviewTwoReproducers.v("a", "rhombus;rounded=1;arcSize=0;", 0, 0, 100, 60))
+        self.assertNotRegex(flat, r"<path d=\"M[^\"]*Q")

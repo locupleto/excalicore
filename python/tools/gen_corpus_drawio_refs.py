@@ -564,6 +564,27 @@ def cases() -> dict[str, str]:
             inks.append(f"shape=mxgraph.archimate3.{t};fillColor=#99ffff;{extra}")
     c["archimate-ink"] = model(grid(inks, 5, 150, 110, 130, 90))
 
+    # a box joined to itself: no control point or one, on every terminal shape (rotated too), under
+    # an orthogonal and under the default edge style
+    loops = []
+    k = 0
+    for vs in ["rounded=0;", "ellipse;", "rhombus;", "rounded=0;rotation=30;"]:
+        for es in ["edgeStyle=orthogonalEdgeStyle;html=1;", "html=1;"]:
+            for where in ("none", "right", "above"):
+                x, y = 40 + (k % 4) * 300, 40 + (k // 4) * 220
+                k += 1
+                cid = f"lp{k}"
+                loops.append(v(f"{vs}fillColor=#dae8fc;", x, y, 100, 60, "", id=cid))
+                cp = {"none": [], "right": [(x + 160, y + 40)], "above": [(x + 80, y - 72)]}[where]
+                loops.append(e(es, cid, cid, pts=cp))
+    c["loops"] = model(loops)
+
+    # a rounded rhombus: addPoints with arcSize / 2
+    c["rhombus-rounded"] = model(grid([
+        "rhombus;rounded=1;", "rhombus;rounded=1;arcSize=50;", "rhombus;rounded=1;arcSize=0;",
+        "rhombus;rounded=0;arcSize=50;", "rhombus;rounded=1;arcSize=100;strokeWidth=3;fillColor=#dae8fc;",
+    ], 3, 160, 110, 100, 60))
+
     return c
 
 
