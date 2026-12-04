@@ -4388,6 +4388,18 @@ class _Page(object):
                 t, b = bot, top
             else:
                 t, b = top, bot
+        elif shape == "cylinder" and st.get("boundedLbl") not in (None, ""):
+            # mxCylinder.getLabelMargins: below the lid, min(40, 2 * size * height) (size .15 by default)
+            top = min(40.0, h * 2 * _f(st.get("size"), 0.15))
+            d = st.get("direction", "east")
+            if d == "south":
+                r = top
+            elif d == "north":
+                l = top
+            elif d == "west":
+                b = top
+            else:
+                t = top
         elif shape == "mobile" and st.get("boundedLbl") not in (None, ""):
             if h > w:
                 l, t, r, b = 8, 24, 8, 24

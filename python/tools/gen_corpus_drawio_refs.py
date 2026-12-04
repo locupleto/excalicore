@@ -654,6 +654,13 @@ def cases() -> dict[str, str]:
         "swimlane;startSize=0;fixedHeader=1;fillColor=#dae8fc;",
     ], 3, 240, 150, 200, 100))
 
+    # a native cylinder's bounded label sits below the lid (mxCylinder.getLabelMargins)
+    cl = []
+    for k, st in enumerate(["shape=cylinder;boundedLbl=1;", "shape=cylinder;boundedLbl=1;size=0.5;", "shape=cylinder;boundedLbl=1;size=0.05;",
+                            "shape=cylinder;", "shape=cylinder;boundedLbl=1;direction=south;", "shape=cylinder;boundedLbl=1;direction=west;"]):
+        cl.append(v("html=0;fillColor=#dae8fc;" + st, 20 + (k % 3) * 160, 20 + (k // 3) * 150, 100, 100 if "south" in st or "west" in st else 60, "Store"))
+    c["cylinder-label"] = model(cl)
+
     return c
 
 

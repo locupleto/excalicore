@@ -1067,3 +1067,33 @@ class TestReviewTenReproducers(unittest.TestCase):
         tree.find(".//mxCell[@id='a']").set("visible", "0")
         self.assertNotIn("0..*", shown())
         self.assertNotIn("link", shown())
+
+
+class TestReviewElevenReproducers(unittest.TestCase):
+    def test_explicit_zero_label_geometry_is_authored(self) -> None:
+        import re as _re
+        from excalicore import drawio_svg
+        d = drawio.Diagram("C4")
+        d.vertex("a", [], (0, 80, 50, 40))
+        d.vertex("b", [], (300, 80, 50, 40))
+        d.edge("e", "a", "b", [(50, 100), (300, 100)], ["Calls"], label_at=(175, 74), style={"fontSize": "10"})
+        tree = d.to_mxfile()
+        geo = tree.find(".//mxCell[@id='e']/mxGeometry")
+        self.assertIsNone(geo.get("x"))               # the builder's own geometry never writes them
+        self.assertIsNone(geo.get("y"))
+        pos = lambda svg: _re.findall(r'<text[^>]* x="([\d.]+)" y="([\d.]+)"', svg)
+        self.assertEqual(pos(d.to_svg(mxfile=tree).decode()), [("175", "74")])      # untouched: label_at
+        geo.set("x", "0")
+        geo.set("y", "0")                              # c4_tree writes these for a midpoint (_t = 0.5)
+        self.assertEqual(pos(d.to_svg(mxfile=tree).decode()), pos(drawio_svg.render(tree).decode()))
+        self.assertNotEqual(pos(d.to_svg(mxfile=tree).decode()), [("175", "74")])
+
+    def test_native_cylinder_bounded_label_sits_below_the_lid(self) -> None:
+        import re as _re
+        def base(extra):
+            d = drawio.Diagram("c")
+            d.vertex("v", ["Store"], (0, 0, 100, 60), style=dict({"shape": "cylinder", "fontSize": "12"}, **extra))
+            return float(_re.search(r'<text[^>]* y="([\d.]+)"', d.to_svg().decode()).group(1))
+        plain = base({})
+        self.assertAlmostEqual(base({"boundedLbl": "1"}) - plain, 9.0, places=1)        # 18 px inset, centre moves 9
+        self.assertAlmostEqual(base({"boundedLbl": "1", "size": "0.5"}) - plain, 20.0, places=1)

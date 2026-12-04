@@ -643,6 +643,10 @@ class TestAgainstDrawIo(unittest.TestCase):
     def test_hidden_terminals_clear_edges_that_have_points_too(self) -> None:
         self.check("hidden-with-points", label_boxes={4: ((23.0, 14.0), (22.8, 13.2))})
 
+    def test_native_cylinder_label_margins(self) -> None:
+        self.check("cylinder-label")
+        self.check_text("cylinder-label")
+
     def test_native_cylinder_size(self) -> None:
         self.check("cylinder-size")
 

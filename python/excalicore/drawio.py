@@ -277,7 +277,8 @@ class Diagram:
         tree = mxfile if mxfile is not None else self.to_mxfile()
         if mxfile is not None:
             # a file passed in is authoritative: an edge whose own geometry places its label (a place
-            # along the line, a distance across it or an offset) keeps that; ``label_at`` only
+            # along the line, a distance across it or an offset; written, so a 0 counts: the builder
+            # itself leaves x and y out) keeps that; ``label_at`` only
             # fills in for the edges the file leaves at draw.io's own default
             root = tree.find(".//root")
             for wrapper in (list(root) if root is not None else []):
@@ -288,7 +289,7 @@ class Diagram:
                 if cell is None or cid not in spots or cell.get("edge") != "1":
                     continue
                 geo = cell.find("mxGeometry")
-                if geo is not None and (_is_set(geo.get("x")) or _is_set(geo.get("y"))
+                if geo is not None and (geo.get("x") is not None or geo.get("y") is not None
                                         or any(p.get("as") == "offset" for p in geo.findall("mxPoint"))):
                     del spots[cid]
         # label_at is (middle x, first baseline), as it always was
@@ -296,13 +297,6 @@ class Diagram:
 
 
 # --- helpers ------------------------------------------------------------------
-
-
-def _is_set(value: str | None) -> bool:
-    try:
-        return value is not None and float(value) != 0.0
-    except ValueError:
-        return False
 
 
 def _box(box: Box) -> Box:
